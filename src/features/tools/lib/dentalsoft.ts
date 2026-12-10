@@ -1,0 +1,347 @@
+/**
+ * Cliente mínimo de la API OAuth de Dentalsoft 10 (v1.6.0).
+ *
+ * Docs: https://api.dentalsoft.cl/external_docs/ (la clínica ve el acceso en
+ * Administración → Configuración API).
+ *
+ * Credenciales por variables de entorno (server-only, nunca en el prompt):
+ *   DENTALSOFT_CLIENT_ID, DENTALSOFT_CLIENT_SECRET,
+ *   DENTALSOFT_RUT_CLINICA  (RUT sin puntos, guion ni dígito verificador)
+ * Opcionales:
+ *   DENTALSOFT_API_URL      (por defecto https://api.dentalsoft.cl/external)
+ *   DENTALSOFT_ID_SUCURSAL  (si se omite, se usa la única sucursal activa)
+ *   DENTALSOFT_TIPO_ATENCION (id de GET /atencion/listado para las citas)
+ *   DENTALSOFT_TIMEZONE     (por defecto America/Santiago)
+ */
+
+export interface DentalsoftEnv {
+  baseUrl: string;
+  clientId: string;
+  clientSecret: string;
+  rutClinica: string;
+  idSucursal: number | null;
+  tipoAtencion: number | null;
+  timezone: string;
+}
+
+export function getDentalsoftEnv(): DentalsoftEnv | null {
+  const clientId = process.env.DENTALSOFT_CLIENT_ID?.trim();
+  const clientSecret = process.env.DENTALSOFT_CLIENT_SECRET?.trim();
+  const rutClinica = process.env.DENTALSOFT_RUT_CLINICA?.trim();
+  if (!clientId || !clientSecret || !rutClinica) return null;
+  const int = (v: string | undefined): number | null => {
+    const n = Number(v);
+    return v && Number.isInteger(n) && n > 0 ? n : null;
+  };
+  return {
+    baseUrl: (
+      process.env.DENTALSOFT_API_URL?.trim() ||
+      "https://api.dentalsoft.cl/external"
+    ).replace(/\/+$/, ""),
+    clientId,
+    clientSecret,
+    rutClinica,
+    idSucursal: int(process.env.DENTALSOFT_ID_SUCURSAL),
+    tipoAtencion: int(process.env.DENTALSOFT_TIPO_ATENCION),
+    timezone: process.env.DENTALSOFT_TIMEZONE?.trim() || "America/Santiago",
+  };
+}
+
+export const NOT_CONNECTED =
+  "Dentalsoft no está conectado (faltan las credenciales de la API). No ofrezcas ni confirmes horas: toma los datos y pasa la conversación a una persona.";
+
+/** Error de la API con un texto que el agente puede usar. */
+export class DentalsoftError extends Error {
+  readonly status: number;
+  readonly detail: string;
+  constructor(status: number, detail: string) {
+    super(`Dentalsoft ${status}`);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+// ── Token (client_credentials), cacheado por instancia ─────────────────────
+
+let cachedToken: { key: string; token: string; expiresAt: number } | null =
+  null;
+// Una sola petición de token en vuelo: las llamadas en paralelo la comparten.
+let inflightToken: { key: string; promise: Promise<string> } | null = null;
+
+/** Solo para tests. */
+export function resetDentalsoftCache(): void {
+  cachedToken = null;
+  inflightToken = null;
+  cachedBlock = null;
+  cachedSucursal = null;
+  cachedEspecialidades = null;
+}
+
+async function getToken(env: DentalsoftEnv, force = false): Promise<string> {
+  const key = `${env.baseUrl}|${env.clientId}|${env.rutClinica}`;
+  if (
+    !force &&
+    cachedToken &&
+    cachedToken.key === key &&
+    cachedToken.expiresAt > Date.now() + 30_000
+  ) {
+    return cachedToken.token;
+  }
+  if (inflightToken && inflightToken.key === key) return inflightToken.promise;
+  const promise = requestToken(env, key).finally(() => {
+    if (inflightToken?.promise === promise) inflightToken = null;
+  });
+  inflightToken = { key, promise };
+  return promise;
+}
+
+async function requestToken(env: DentalsoftEnv, key: string): Promise<string> {
+  const res = await fetch(`${env.baseUrl}/external/access_token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: env.clientId,
+      client_secret: env.clientSecret,
+      scope: env.rutClinica,
+    }).toString(),
+  });
+  if (!res.ok) {
+    console.error(
+      `[dentalsoft] access_token ${res.status}:`,
+      (await res.text()).slice(0, 300),
+    );
+    throw new DentalsoftError(res.status, "No se pudo obtener el token");
+  }
+  const data = (await res.json()) as {
+    access_token?: string;
+    expires_in?: string | number;
+  };
+  if (!data.access_token) {
+    throw new DentalsoftError(500, "Respuesta de token sin access_token");
+  }
+  const seconds = Number(data.expires_in);
+  cachedToken = {
+    key,
+    token: data.access_token,
+    expiresAt:
+      Date.now() + (Number.isFinite(seconds) && seconds > 0 ? seconds : 300) * 1000,
+  };
+  return data.access_token;
+}
+
+/**
+ * Llama a la API. Un 401 renueva el token y reintenta una sola vez (el token
+ * puede expirar antes de lo informado). Lanza DentalsoftError si no es 2xx.
+ */
+export async function dsRequest<T>(
+  env: DentalsoftEnv,
+  method: "GET" | "POST" | "PUT",
+  path: string,
+  opts: { query?: Record<string, string | number | undefined>; body?: unknown } = {},
+): Promise<T> {
+  const url = new URL(env.baseUrl + path);
+  for (const [k, v] of Object.entries(opts.query ?? {})) {
+    if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
+  }
+  const call = async (token: string) =>
+    fetch(url.toString(), {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+
+  let res = await call(await getToken(env));
+  if (res.status === 401) res = await call(await getToken(env, true));
+
+  if (!res.ok) {
+    const text = (await res.text()).slice(0, 500);
+    console.error(`[dentalsoft] ${method} ${path} ${res.status}:`, text);
+    let detail = text;
+    try {
+      const j = JSON.parse(text) as { mensaje?: string; message?: string; error?: string };
+      detail = j.mensaje ?? j.message ?? j.error ?? text;
+    } catch {
+      /* texto plano */
+    }
+    throw new DentalsoftError(res.status, detail);
+  }
+  const text = await res.text();
+  return (text ? JSON.parse(text) : null) as T;
+}
+
+// ── Datos base cacheados (cambian muy poco) ────────────────────────────────
+
+const TEN_MIN = 10 * 60 * 1000;
+let cachedBlock: { minutes: number; at: number } | null = null;
+let cachedSucursal: { id: number; at: number } | null = null;
+let cachedEspecialidades: {
+  list: { id: number; nombre: string }[];
+  at: number;
+} | null = null;
+
+/** Minutos que dura un bloque de agenda en la clínica. */
+export async function getBlockMinutes(env: DentalsoftEnv): Promise<number> {
+  if (cachedBlock && Date.now() - cachedBlock.at < TEN_MIN) return cachedBlock.minutes;
+  const data = await dsRequest<{ largo?: number; unidad?: string }>(
+    env,
+    "GET",
+    "/agenda/bloque/largo",
+  );
+  const largo = Number(data?.largo);
+  const unidad = (data?.unidad ?? "").toLowerCase();
+  const minutes =
+    Number.isFinite(largo) && largo > 0
+      ? unidad.startsWith("h")
+        ? largo * 60
+        : largo
+      : 15;
+  cachedBlock = { minutes, at: Date.now() };
+  return minutes;
+}
+
+export async function minutesToBlocks(
+  env: DentalsoftEnv,
+  minutes: number,
+): Promise<number> {
+  const block = await getBlockMinutes(env);
+  return Math.max(1, Math.ceil(minutes / block));
+}
+
+/** Sucursal configurada, o la única activa. */
+export async function getSucursalId(env: DentalsoftEnv): Promise<number> {
+  if (env.idSucursal) return env.idSucursal;
+  if (cachedSucursal && Date.now() - cachedSucursal.at < TEN_MIN) return cachedSucursal.id;
+  const list = await dsRequest<
+    { id: number; nombre: string; estado?: number; estado_texto?: string }[]
+  >(env, "GET", "/sucursal/listado");
+  const active = (list ?? []).filter(
+    (s) => s.estado === undefined || s.estado === 1 || /activ/i.test(s.estado_texto ?? ""),
+  );
+  const pick = active.length === 1 ? active[0] : list?.length === 1 ? list[0] : null;
+  if (!pick) {
+    throw new DentalsoftError(
+      400,
+      "Hay más de una sucursal: falta configurar DENTALSOFT_ID_SUCURSAL",
+    );
+  }
+  cachedSucursal = { id: pick.id, at: Date.now() };
+  return pick.id;
+}
+
+export function normalizeText(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+/** Busca una especialidad activa por nombre (sin tildes ni mayúsculas). */
+export async function findEspecialidad(
+  env: DentalsoftEnv,
+  name: string,
+): Promise<{ id: number; nombre: string } | null> {
+  if (!cachedEspecialidades || Date.now() - cachedEspecialidades.at > TEN_MIN) {
+    const list = await dsRequest<
+      { id: number; nombre: string; activo?: boolean }[]
+    >(env, "GET", "/especialidad/listado");
+    cachedEspecialidades = {
+      list: (list ?? []).filter((e) => e.activo !== false),
+      at: Date.now(),
+    };
+  }
+  const q = normalizeText(name);
+  if (!q) return null;
+  const list = cachedEspecialidades.list;
+  return (
+    list.find((e) => normalizeText(e.nombre) === q) ??
+    list.find((e) => normalizeText(e.nombre).includes(q)) ??
+    list.find((e) => q.includes(normalizeText(e.nombre))) ??
+    null
+  );
+}
+
+// ── Fechas en la zona de la clínica ────────────────────────────────────────
+
+/** "YYYY-MM-DD" de hoy en la zona de la clínica. */
+export function todayIn(tz: string, now = new Date()): string {
+  return now.toLocaleDateString("sv-SE", { timeZone: tz });
+}
+
+export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+// ── RUT ────────────────────────────────────────────────────────────────────
+
+/**
+ * Valida un RUT chileno (con dígito verificador) y lo devuelve en sus
+ * variantes. `null` si el dígito no cuadra: así el agente vuelve a preguntar
+ * en vez de crear una ficha con un RUT mal escrito.
+ */
+export function parseRut(
+  raw: string,
+): { body: string; dv: string; dashed: string; compact: string } | null {
+  const clean = raw.replace(/[.\s]/g, "").replace(/‐|–|—/g, "-").toUpperCase();
+  const m = clean.match(/^(\d{6,9})-?([\dK])$/);
+  if (!m) return null;
+  const [, body, dv] = m;
+  let sum = 0;
+  let mul = 2;
+  for (let i = body.length - 1; i >= 0; i--) {
+    sum += Number(body[i]) * mul;
+    mul = mul === 7 ? 2 : mul + 1;
+  }
+  const r = 11 - (sum % 11);
+  const expected = r === 11 ? "0" : r === 10 ? "K" : String(r);
+  if (expected !== dv) return null;
+  return { body, dv, dashed: `${body}-${dv}`, compact: `${body}${dv}` };
+}
+
+export interface DsPaciente {
+  id: number;
+  cedula: string;
+  nombre: string;
+  celular?: string | null;
+  email?: string | null;
+}
+
+/**
+ * Busca un paciente por RUT probando los formatos habituales (con guion, sin
+ * guion, sin dígito). Devuelve null si ninguno existe.
+ */
+export async function findPacienteByRut(
+  env: DentalsoftEnv,
+  rut: NonNullable<ReturnType<typeof parseRut>>,
+): Promise<DsPaciente | null> {
+  for (const cedula of [rut.dashed, rut.compact, rut.body]) {
+    try {
+      const p = await dsRequest<DsPaciente | null>(env, "GET", "/paciente/datos", {
+        query: { cedula, tipo_cedula_texto: "RUT" },
+      });
+      if (p && typeof p.id === "number") return p;
+    } catch (err) {
+      // 400/404 = no existe con ese formato; cualquier otro error se propaga.
+      if (err instanceof DentalsoftError && (err.status === 400 || err.status === 404)) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  return null;
+}
+
+/** Texto para el agente cuando la API falla. */
+export function failMessage(action: string, err: unknown): string {
+  if (err instanceof DentalsoftError) {
+    if (err.status === 400) {
+      return `Dentalsoft rechazó la solicitud al ${action}: ${err.detail}. No inventes otra hora: vuelve a consultar disponibilidad o pasa la conversación a una persona.`;
+    }
+    return `Dentalsoft respondió con un error (${err.status}) al ${action}. Dile al paciente que una persona del equipo lo revisará y pasa la conversación a una persona.`;
+  }
+  return `No se pudo contactar a Dentalsoft al ${action}. Dile al paciente que una persona del equipo lo revisará y pasa la conversación a una persona.`;
+}
