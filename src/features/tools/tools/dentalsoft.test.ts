@@ -52,12 +52,17 @@ function install(handler: Handler): Call[] {
       return json(200, [{ id: 7, nombre: "Las Cruces", estado: 1, estado_texto: "Activa" }]);
     }
     if (c.url.includes("/rest/v1/contacts")) return json(200, [{ phone: "+56911112222" }]);
+    if (c.url.includes("/rest/v1/rpc/get_dentalsoft_credentials")) {
+      return json(200, vaultRow ? [vaultRow] : [{ client_id: null, client_secret: null, rut_clinica: null }]);
+    }
     const r = handler(c);
     if (r) return r;
     return json(500, { mensaje: `unexpected ${c.method} ${c.url}` });
   }) as typeof fetch;
   return calls;
 }
+
+let vaultRow: { client_id: string; client_secret: string; rut_clinica: string } | null = null;
 
 function setEnv(on = true) {
   if (on) {
@@ -67,6 +72,8 @@ function setEnv(on = true) {
     process.env.DENTALSOFT_API_URL = API;
   } else {
     delete process.env.DENTALSOFT_CLIENT_ID;
+    delete process.env.DENTALSOFT_CLIENT_SECRET;
+    delete process.env.DENTALSOFT_RUT_CLINICA;
   }
 }
 
@@ -75,6 +82,7 @@ const FUT = "2099-01-05";
 
 beforeEach(() => {
   resetDentalsoftCache();
+  vaultRow = null;
   setEnv(true);
 });
 
@@ -92,6 +100,21 @@ test("disponibilidad sin credenciales: no ofrece horas", async () => {
   const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT }, ctx);
   assert.equal(r.ok, false);
   assert.match(r.error ?? "", /no está conectado/);
+});
+
+test("sin variables de entorno usa las credenciales de Supabase Vault", async () => {
+  setEnv(false);
+  process.env.DENTALSOFT_API_URL = API;
+  vaultRow = { client_id: "vault_id", client_secret: "vault_secret", rut_clinica: "77678529" };
+  const calls = install((c) => (c.url.includes("/disponibilidad/") ? json(200, []) : undefined));
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT }, ctx);
+  assert.equal(r.ok, true, r.error);
+  const tokenCall = calls.find((c) => c.url.endsWith("/external/access_token"))!;
+  assert.match(tokenCall.body ?? "", /client_id=vault_id/);
+  assert.match(tokenCall.body ?? "", /client_secret=vault_secret/);
+  // Las credenciales quedan en caché: un segundo uso no vuelve a leer Vault.
+  await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT }, ctx);
+  assert.equal(calls.filter((c) => c.url.includes("get_dentalsoft_credentials")).length, 1);
 });
 
 test("disponibilidad: token, bloques, especialidad y filtros", async () => {

@@ -4,7 +4,9 @@
  * Docs: https://api.dentalsoft.cl/external_docs/ (la clínica ve el acceso en
  * Administración → Configuración API).
  *
- * Credenciales por variables de entorno (server-only, nunca en el prompt):
+ * Credenciales (server-only, nunca en el prompt): en Supabase Vault vía
+ * public.set_dentalsoft_credentials(...), o por variables de entorno, que
+ * tienen prioridad si están las tres:
  *   DENTALSOFT_CLIENT_ID, DENTALSOFT_CLIENT_SECRET,
  *   DENTALSOFT_RUT_CLINICA  (RUT sin puntos, guion ni dígito verificador)
  * Opcionales:
@@ -24,11 +26,67 @@ export interface DentalsoftEnv {
   timezone: string;
 }
 
-export function getDentalsoftEnv(): DentalsoftEnv | null {
-  const clientId = process.env.DENTALSOFT_CLIENT_ID?.trim();
-  const clientSecret = process.env.DENTALSOFT_CLIENT_SECRET?.trim();
-  const rutClinica = process.env.DENTALSOFT_RUT_CLINICA?.trim();
-  if (!clientId || !clientSecret || !rutClinica) return null;
+interface Creds {
+  clientId: string;
+  clientSecret: string;
+  rutClinica: string;
+}
+
+let cachedCreds: { creds: Creds | null; at: number } | null = null;
+
+/**
+ * Credenciales guardadas en Supabase Vault (migración
+ * 20261215000000_dentalsoft_credentials_vault). Se leen con la service role y
+ * se cachean 5 minutos (1 minuto si no hay), para no consultar en cada turno.
+ */
+async function credsFromSupabase(): Promise<Creds | null> {
+  const ttl = cachedCreds?.creds ? 5 * 60_000 : 60_000;
+  if (cachedCreds && Date.now() - cachedCreds.at < ttl) return cachedCreds.creds;
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) return null;
+  let creds: Creds | null = null;
+  try {
+    const { createClient } = await import("@supabase/supabase-js");
+    const { data, error } = await createClient(url, key).rpc(
+      "get_dentalsoft_credentials",
+    );
+    if (error) {
+      console.error("[dentalsoft] get_dentalsoft_credentials:", error.message);
+    } else {
+      const row = (Array.isArray(data) ? data[0] : data) as {
+        client_id?: string | null;
+        client_secret?: string | null;
+        rut_clinica?: string | null;
+      } | null;
+      if (row?.client_id && row.client_secret && row.rut_clinica) {
+        creds = {
+          clientId: row.client_id.trim(),
+          clientSecret: row.client_secret.trim(),
+          rutClinica: row.rut_clinica.trim(),
+        };
+      }
+    }
+  } catch (err) {
+    console.error("[dentalsoft] no se pudieron leer las credenciales:", err);
+  }
+  cachedCreds = { creds, at: Date.now() };
+  return creds;
+}
+
+/**
+ * Configuración de la API. Las credenciales salen de las variables de entorno
+ * si están las tres; si no, de Supabase Vault. `null` = no conectado.
+ */
+export async function getDentalsoftEnv(): Promise<DentalsoftEnv | null> {
+  const envId = process.env.DENTALSOFT_CLIENT_ID?.trim();
+  const envSecret = process.env.DENTALSOFT_CLIENT_SECRET?.trim();
+  const envRut = process.env.DENTALSOFT_RUT_CLINICA?.trim();
+  const creds: Creds | null =
+    envId && envSecret && envRut
+      ? { clientId: envId, clientSecret: envSecret, rutClinica: envRut }
+      : await credsFromSupabase();
+  if (!creds) return null;
   const int = (v: string | undefined): number | null => {
     const n = Number(v);
     return v && Number.isInteger(n) && n > 0 ? n : null;
@@ -38,9 +96,7 @@ export function getDentalsoftEnv(): DentalsoftEnv | null {
       process.env.DENTALSOFT_API_URL?.trim() ||
       "https://api.dentalsoft.cl/external"
     ).replace(/\/+$/, ""),
-    clientId,
-    clientSecret,
-    rutClinica,
+    ...creds,
     idSucursal: int(process.env.DENTALSOFT_ID_SUCURSAL),
     tipoAtencion: int(process.env.DENTALSOFT_TIPO_ATENCION),
     timezone: process.env.DENTALSOFT_TIMEZONE?.trim() || "America/Santiago",
@@ -72,6 +128,7 @@ let inflightToken: { key: string; promise: Promise<string> } | null = null;
 export function resetDentalsoftCache(): void {
   cachedToken = null;
   inflightToken = null;
+  cachedCreds = null;
   cachedBlock = null;
   cachedSucursal = null;
   cachedEspecialidades = null;
@@ -236,7 +293,7 @@ export async function getSucursalId(env: DentalsoftEnv): Promise<number> {
 export function normalizeText(s: string): string {
   return s
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .trim();
 }
@@ -286,7 +343,7 @@ export const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 export function parseRut(
   raw: string,
 ): { body: string; dv: string; dashed: string; compact: string } | null {
-  const clean = raw.replace(/[.\s]/g, "").replace(/‐|–|—/g, "-").toUpperCase();
+  const clean = raw.replace(/[.\s]/g, "").replace(/[\u2010\u2013\u2014]/g, "-").toUpperCase();
   const m = clean.match(/^(\d{6,9})-?([\dK])$/);
   if (!m) return null;
   const [, body, dv] = m;

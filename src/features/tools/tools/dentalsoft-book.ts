@@ -65,7 +65,7 @@ async function contactPhone(ctx: ToolContext): Promise<string | null> {
 }
 
 async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
-  const env = getDentalsoftEnv();
+  const env = await getDentalsoftEnv();
   if (!env) return { ok: false, output: null, error: NOT_CONNECTED };
 
   if (!DATE_RE.test(args.fecha) || !TIME_RE.test(args.inicio)) {

@@ -63,7 +63,7 @@ interface DsSlot {
 }
 
 async function run(args: Args): Promise<ToolResult> {
-  const env = getDentalsoftEnv();
+  const env = await getDentalsoftEnv();
   if (!env) return { ok: false, output: null, error: NOT_CONNECTED };
 
   if (!DATE_RE.test(args.fecha_desde)) {
