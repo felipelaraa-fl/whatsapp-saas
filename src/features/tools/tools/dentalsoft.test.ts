@@ -1,0 +1,283 @@
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+import { dentalsoftCheckAvailabilityTool } from "./dentalsoft-check-availability.ts";
+import { dentalsoftBookTool } from "./dentalsoft-book.ts";
+import { dentalsoftManageTool } from "./dentalsoft-manage.ts";
+import { parseRut, resetDentalsoftCache } from "../lib/dentalsoft.ts";
+import type { ToolContext } from "../core/tool";
+
+process.env.NEXT_PUBLIC_SUPABASE_URL = "https://fake.supabase.co";
+process.env.SUPABASE_SERVICE_ROLE_KEY = "fake-service-key";
+
+const ctx: ToolContext = {
+  workspaceId: "ws_1",
+  conversationId: "conv_1",
+  contactId: "contact_1",
+};
+
+const API = "https://ds.test/external";
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+interface Call {
+  method: string;
+  url: string;
+  body: string | null;
+  auth: string | null;
+}
+
+type Handler = (c: Call) => Response | undefined;
+
+function install(handler: Handler): Call[] {
+  const calls: Call[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    const c: Call = {
+      method: init?.method ?? "GET",
+      url: String(input),
+      body: typeof init?.body === "string" ? init.body : null,
+      auth: headers.get("authorization"),
+    };
+    calls.push(c);
+    if (c.url === `${API}/external/access_token`) {
+      return json(200, { token_type: "Bearer", expires_in: "3600", access_token: "tok_1" });
+    }
+    if (c.url.startsWith(`${API}/agenda/bloque/largo`)) return json(200, { largo: 15, unidad: "minutos" });
+    if (c.url.startsWith(`${API}/sucursal/listado`)) {
+      return json(200, [{ id: 7, nombre: "Las Cruces", estado: 1, estado_texto: "Activa" }]);
+    }
+    if (c.url.includes("/rest/v1/contacts")) return json(200, [{ phone: "+56911112222" }]);
+    if (c.url.includes("/rest/v1/rpc/get_dentalsoft_credentials")) {
+      return json(200, vaultRow ? [vaultRow] : [{ client_id: null, client_secret: null, rut_clinica: null }]);
+    }
+    const r = handler(c);
+    if (r) return r;
+    return json(500, { mensaje: `unexpected ${c.method} ${c.url}` });
+  }) as typeof fetch;
+  return calls;
+}
+
+let vaultRow: { client_id: string; client_secret: string; rut_clinica: string } | null = null;
+
+function setEnv(on = true) {
+  if (on) {
+    process.env.DENTALSOFT_CLIENT_ID = "cid";
+    process.env.DENTALSOFT_CLIENT_SECRET = "csecret";
+    process.env.DENTALSOFT_RUT_CLINICA = "77678529";
+    process.env.DENTALSOFT_API_URL = API;
+  } else {
+    delete process.env.DENTALSOFT_CLIENT_ID;
+    delete process.env.DENTALSOFT_CLIENT_SECRET;
+    delete process.env.DENTALSOFT_RUT_CLINICA;
+  }
+}
+
+// Fecha futura fija para no depender de "hoy".
+const FUT = "2099-01-05";
+
+beforeEach(() => {
+  resetDentalsoftCache();
+  vaultRow = null;
+  setEnv(true);
+});
+
+test("parseRut valida el dígito verificador", () => {
+  assert.equal(parseRut("12.345.678-5")?.dashed, "12345678-5");
+  assert.equal(parseRut("123456785")?.compact, "123456785");
+  assert.equal(parseRut("12.345.678-4"), null);
+  assert.equal(parseRut("hola"), null);
+  assert.equal(parseRut("7.676.008-k")?.dv, "K");
+});
+
+test("disponibilidad sin credenciales: no ofrece horas", async () => {
+  setEnv(false);
+  install(() => undefined);
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT }, ctx);
+  assert.equal(r.ok, false);
+  assert.match(r.error ?? "", /no está conectado/);
+});
+
+test("sin variables de entorno usa las credenciales de Supabase Vault", async () => {
+  setEnv(false);
+  process.env.DENTALSOFT_API_URL = API;
+  vaultRow = { client_id: "vault_id", client_secret: "vault_secret", rut_clinica: "77678529" };
+  const calls = install((c) => (c.url.includes("/disponibilidad/") ? json(200, []) : undefined));
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT }, ctx);
+  assert.equal(r.ok, true, r.error);
+  const tokenCall = calls.find((c) => c.url.endsWith("/external/access_token"))!;
+  assert.match(tokenCall.body ?? "", /client_id=vault_id/);
+  assert.match(tokenCall.body ?? "", /client_secret=vault_secret/);
+  // Las credenciales quedan en caché: un segundo uso no vuelve a leer Vault.
+  await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT }, ctx);
+  assert.equal(calls.filter((c) => c.url.includes("get_dentalsoft_credentials")).length, 1);
+});
+
+test("disponibilidad: token, bloques, especialidad y filtros", async () => {
+  const calls = install((c) => {
+    if (c.url.startsWith(`${API}/especialidad/listado`)) {
+      return json(200, [
+        { id: 3, nombre: "Ortodoncia", activo: true },
+        { id: 4, nombre: "Odontología General", activo: true },
+      ]);
+    }
+    if (c.url.startsWith(`${API}/agenda/disponibilidad/fecha/${FUT}/7/2`)) {
+      return json(200, [
+        {
+          fecha: FUT, inicio: "15:00", fin: "15:30", id_profesional: 11,
+          nombre_profesional: "Karin", apellido_paterno_profesional: "Martinez",
+          id_sala: 2, nombre_sala: "Box 1", id_especialidad: 3, nombre_especialidad: "Ortodoncia",
+        },
+      ]);
+    }
+    return undefined;
+  });
+
+  const r = await dentalsoftCheckAvailabilityTool.run(
+    { fecha_desde: FUT, hora_desde: "15:00", especialidad: "ortodóncia", duracion_minutos: 30 },
+    ctx,
+  );
+  assert.equal(r.ok, true, r.error);
+  const out = r.output as { horas_libres: { id_profesional: number; profesional: string }[] };
+  assert.equal(out.horas_libres.length, 1);
+  assert.equal(out.horas_libres[0].profesional, "Karin Martinez");
+
+  const tokenCall = calls.find((c) => c.url.endsWith("/external/access_token"))!;
+  assert.match(tokenCall.body ?? "", /grant_type=client_credentials/);
+  assert.match(tokenCall.body ?? "", /scope=77678529/);
+  const disp = calls.find((c) => c.url.includes("/agenda/disponibilidad/"))!;
+  const u = new URL(disp.url);
+  assert.equal(u.searchParams.get("id_especialidad"), "3");
+  assert.equal(u.searchParams.get("hora"), "15:00");
+  assert.equal(disp.auth, "Bearer tok_1");
+});
+
+test("disponibilidad: especialidad inexistente no consulta agenda", async () => {
+  const calls = install((c) =>
+    c.url.startsWith(`${API}/especialidad/listado`) ? json(200, [{ id: 3, nombre: "Ortodoncia" }]) : undefined,
+  );
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT, especialidad: "cardiología" }, ctx);
+  assert.equal(r.ok, false);
+  assert.ok(!calls.some((c) => c.url.includes("/disponibilidad/")));
+});
+
+test("disponibilidad: error de la API se informa sin inventar horas", async () => {
+  install((c) => (c.url.includes("/disponibilidad/") ? json(500, { mensaje: "boom" }) : undefined));
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT }, ctx);
+  assert.equal(r.ok, false);
+  assert.match(r.error ?? "", /persona/);
+});
+
+const BOOK = {
+  fecha: FUT,
+  inicio: "15:00",
+  id_profesional: 11,
+  id_sala: 2,
+  rut: "12.345.678-5",
+  nombre: "Ana",
+  apellido_paterno: "Pérez",
+  motivo: "Evaluación general",
+};
+
+test("agendar paciente existente: no crea ficha y crea la cita", async () => {
+  const calls = install((c) => {
+    if (c.url.startsWith(`${API}/paciente/datos`)) {
+      return json(200, { id: 55, cedula: "12345678-5", nombre: "Ana Pérez" });
+    }
+    if (c.method === "POST" && c.url === `${API}/agenda/cita`) {
+      return json(200, { mensaje: "ok", id_cita: 900 });
+    }
+    return undefined;
+  });
+  const r = await dentalsoftBookTool.run(BOOK, ctx);
+  assert.equal(r.ok, true, r.error);
+  assert.equal((r.output as { id_cita: number }).id_cita, 900);
+  assert.ok(!calls.some((c) => c.url.includes("/paciente/nuevo")));
+  const cita = JSON.parse(calls.find((c) => c.url === `${API}/agenda/cita`)!.body!);
+  assert.deepEqual(
+    { s: cita.sucursal, p: cita.profesional, sa: cita.sala, pa: cita.paciente, b: cita.bloques },
+    { s: 7, p: 11, sa: 2, pa: 55, b: 2 },
+  );
+  assert.match(cita.observacion, /WhatsApp/);
+});
+
+test("agendar paciente nuevo sin email: pide el email y no crea nada", async () => {
+  const calls = install((c) => (c.url.startsWith(`${API}/paciente/datos`) ? json(404, { mensaje: "no" }) : undefined));
+  const r = await dentalsoftBookTool.run(BOOK, ctx);
+  assert.equal(r.ok, false);
+  assert.match(r.error ?? "", /email/);
+  assert.ok(!calls.some((c) => c.method === "POST" && c.url !== `${API}/external/access_token`));
+});
+
+test("agendar paciente nuevo: crea ficha con el celular del chat y luego la cita", async () => {
+  const calls = install((c) => {
+    if (c.url.startsWith(`${API}/paciente/datos`)) return json(404, { mensaje: "no existe" });
+    if (c.url === `${API}/paciente/nuevo`) return json(200, { mensaje: "ok", paciente: 77 });
+    if (c.url === `${API}/agenda/cita`) return json(200, { mensaje: "ok", id_cita: 901 });
+    return undefined;
+  });
+  const r = await dentalsoftBookTool.run({ ...BOOK, email: "ana@example.com" }, ctx);
+  assert.equal(r.ok, true, r.error);
+  const nuevo = JSON.parse(calls.find((c) => c.url === `${API}/paciente/nuevo`)!.body!);
+  assert.equal(nuevo.cedula, "12345678-5");
+  assert.equal(nuevo.celular, "+56911112222");
+  const cita = JSON.parse(calls.find((c) => c.url === `${API}/agenda/cita`)!.body!);
+  assert.equal(cita.paciente, 77);
+});
+
+test("agendar con RUT inválido no llama a la API", async () => {
+  const calls = install(() => undefined);
+  const r = await dentalsoftBookTool.run({ ...BOOK, rut: "12.345.678-4" }, ctx);
+  assert.equal(r.ok, false);
+  assert.equal(calls.length, 0);
+});
+
+test("cancelar: solo toca la cita del paciente del RUT", async () => {
+  const calls = install((c) => {
+    if (c.url.startsWith(`${API}/paciente/datos`)) return json(200, { id: 55, cedula: "12345678-5", nombre: "Ana" });
+    if (c.url === `${API}/agenda/dia_sucursal/${FUT}/7`) {
+      return json(200, [
+        { id: 1, fecha: FUT, id_paciente: 99, inicio: "10:00", cancelable: true },
+        { id: 2, fecha: FUT, id_paciente: 55, inicio: "15:00", cancelable: true },
+      ]);
+    }
+    if (c.method === "PUT" && c.url === `${API}/agenda/cita/cambia_estado`) return json(200, { mensaje: "ok", id: 2 });
+    return undefined;
+  });
+  const r = await dentalsoftManageTool.run({ accion: "cancelar", rut: "12.345.678-5", fecha: FUT }, ctx);
+  assert.equal(r.ok, true, r.error);
+  const put = JSON.parse(calls.find((c) => c.method === "PUT")!.body!);
+  assert.deepEqual(put, { id: 2, estado: "cancelar" });
+});
+
+test("confirmar: sin cita de ese paciente no cambia nada", async () => {
+  const calls = install((c) => {
+    if (c.url.startsWith(`${API}/paciente/datos`)) return json(200, { id: 55, cedula: "12345678-5", nombre: "Ana" });
+    if (c.url.includes("/agenda/dia_sucursal/")) return json(200, [{ id: 1, fecha: FUT, id_paciente: 99, inicio: "10:00" }]);
+    return undefined;
+  });
+  const r = await dentalsoftManageTool.run({ accion: "confirmar", rut: "12345678-5", fecha: FUT }, ctx);
+  assert.equal(r.ok, false);
+  assert.ok(!calls.some((c) => c.method === "PUT"));
+});
+
+test("un 401 renueva el token y reintenta una vez", async () => {
+  let first = true;
+  const calls = install((c) => {
+    if (c.url.includes("/disponibilidad/")) {
+      if (first) {
+        first = false;
+        return json(401, { mensaje: "expirado" });
+      }
+      return json(200, []);
+    }
+    return undefined;
+  });
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT }, ctx);
+  assert.equal(r.ok, true, r.error);
+  assert.equal(calls.filter((c) => c.url.endsWith("/external/access_token")).length, 2);
+});
