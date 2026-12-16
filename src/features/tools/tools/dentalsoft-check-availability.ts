@@ -112,6 +112,10 @@ async function run(args: Args): Promise<ToolResult> {
     );
 
     const list = Array.isArray(slots) ? slots : [];
+    // Registro para revisar contra la agenda (solo horas y profesional, sin pacientes).
+    const debug = `bloques=${bloques} sucursal=${idSucursal} esp=${especialidad?.id ?? "-"} -> ${list
+      .map((s) => `${s.fecha} ${s.inicio}-${s.fin} p${s.id_profesional} s${s.id_sala} e${s.id_especialidad ?? "-"}`)
+      .join("; ")}`.slice(0, 1500);
     return {
       ok: true,
       output: {
@@ -135,6 +139,7 @@ async function run(args: Args): Promise<ToolResult> {
             ? "No hay horas libres desde esa fecha con esos filtros. Prueba otra fecha o especialidad; no inventes horas."
             : "Ofrece solo estas horas. Para agendar usa dentalsoft_agendar con la fecha, inicio, id_profesional e id_sala exactos de la opción elegida.",
       },
+      debug,
     };
   } catch (err) {
     return { ok: false, output: null, error: failMessage("consultar horas", err), debug: debugOf(err) };
