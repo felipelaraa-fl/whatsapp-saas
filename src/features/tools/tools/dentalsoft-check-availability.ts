@@ -50,6 +50,14 @@ const schema = z.object({
 
 type Args = z.infer<typeof schema>;
 
+/** Minutos entre horas de la agenda de la clínica. */
+const GRILLA_MIN = 30;
+
+function enGrilla(hhmm: string): boolean {
+  const [h, m] = hhmm.split(":").map(Number);
+  return Number.isInteger(h) && Number.isInteger(m) && (h * 60 + m) % GRILLA_MIN === 0;
+}
+
 interface DsSlot {
   fecha: string;
   inicio: string;
@@ -105,15 +113,28 @@ async function run(args: Args): Promise<ToolResult> {
       {
         query: {
           id_especialidad: especialidad?.id,
-          cantidad: args.cantidad ?? 8,
+          // La API entrega inicios cada bloque (5 min); se piden más y se filtran a la grilla.
+          cantidad: Math.min((args.cantidad ?? 8) * Math.max(1, Math.round(GRILLA_MIN / 5)), 60),
           hora,
         },
       },
     );
 
-    const list = Array.isArray(slots) ? slots : [];
+    const raw = Array.isArray(slots) ? slots : [];
+    // La agenda de la clínica va cada 30 minutos (:00 y :30): solo se ofrecen
+    // esas horas, sin repetir el mismo inicio.
+    const seen = new Set<string>();
+    const list = raw
+      .filter((s) => enGrilla(s.inicio))
+      .filter((s) => {
+        const k = `${s.fecha} ${s.inicio.slice(0, 5)} ${s.id_profesional}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .slice(0, args.cantidad ?? 8);
     // Registro para revisar contra la agenda (solo horas y profesional, sin pacientes).
-    const debug = `bloques=${bloques} sucursal=${idSucursal} esp=${especialidad?.id ?? "-"} -> ${list
+    const debug = `bloques=${bloques} sucursal=${idSucursal} esp=${especialidad?.id ?? "-"} api=${raw.length} ofrecidas=${list.length} -> ${list
       .map((s) => `${s.fecha} ${s.inicio}-${s.fin} p${s.id_profesional} s${s.id_sala} e${s.id_especialidad ?? "-"}`)
       .join("; ")}`.slice(0, 1500);
     return {

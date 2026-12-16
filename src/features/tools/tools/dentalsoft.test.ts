@@ -297,3 +297,18 @@ test("token: si /external/external/access_token no existe, usa /external/access_
   assert.ok(calls.filter((c) => c.auth).every((c) => c.auth === "Bearer tok_2"));
   assert.match(r.debug ?? "", /Dentalsoft 400 GET \/agenda\/disponibilidad.*fecha inválida/);
 });
+
+test("disponibilidad: solo ofrece horas en la grilla de 30 minutos", async () => {
+  install((c) => {
+    if (c.url.includes("/disponibilidad/")) {
+      return json(200, ["10:00", "10:05", "10:10", "10:15", "10:30", "10:35", "11:00"].map((h) => ({
+        fecha: FUT, inicio: h, fin: h, id_profesional: 9, nombre_profesional: "Cristina", id_sala: 1,
+      })));
+    }
+    return undefined;
+  });
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT, cantidad: 3 }, ctx);
+  assert.equal(r.ok, true, r.error);
+  const out = r.output as { horas_libres: { inicio: string }[] };
+  assert.deepEqual(out.horas_libres.map((h) => h.inicio), ["10:00", "10:30", "11:00"]);
+});
