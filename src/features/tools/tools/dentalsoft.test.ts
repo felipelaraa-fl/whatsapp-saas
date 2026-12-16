@@ -297,3 +297,36 @@ test("token: si /external/external/access_token no existe, usa /external/access_
   assert.ok(calls.filter((c) => c.auth).every((c) => c.auth === "Bearer tok_2"));
   assert.match(r.debug ?? "", /Dentalsoft 400 GET \/agenda\/disponibilidad.*fecha inválida/);
 });
+
+test("disponibilidad: si el filtro por especialidad no trae horas, busca por los profesionales con esa especialidad", async () => {
+  const calls = install((c) => {
+    if (c.url.includes("/especialidad/listado")) {
+      return json(200, [
+        { id: 1, nombre: "Odontología General" },
+        { id: 3, nombre: "Ortodoncia" },
+      ]);
+    }
+    if (c.url.includes("/profesional/listado/especialidades")) {
+      return json(200, [
+        { id_profesional: 11, id_especialidad: 1 },
+        { id_profesional: 22, id_especialidad: 3, nombre_especialidad: "Ortodoncia" },
+      ]);
+    }
+    if (c.url.includes("/disponibilidad/")) {
+      const u = new URL(c.url);
+      if (u.searchParams.get("id_profesional") === "22") {
+        return json(200, [
+          { fecha: FUT, inicio: "16:00", fin: "16:30", id_profesional: 22, nombre_profesional: "Karin", id_sala: 2, id_especialidad: null },
+        ]);
+      }
+      return json(200, []);
+    }
+    return undefined;
+  });
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT, especialidad: "ortodoncia" }, ctx);
+  assert.equal(r.ok, true, r.error);
+  const out = r.output as { horas_libres: { id_profesional: number }[] };
+  assert.deepEqual(out.horas_libres.map((h) => h.id_profesional), [22]);
+  assert.ok(!calls.some((c) => c.url.includes("id_profesional=11")));
+  assert.match(r.debug ?? "", /profesionales encontrados: \[22\]/);
+});

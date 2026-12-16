@@ -98,20 +98,34 @@ async function run(args: Args): Promise<ToolResult> {
       }
     }
 
-    const slots = await dsRequest<DsSlot[]>(
-      env,
-      "GET",
-      `/agenda/disponibilidad/fecha/${fecha}/${idSucursal}/${bloques}`,
-      {
-        query: {
-          id_especialidad: especialidad?.id,
-          cantidad: args.cantidad ?? 8,
-          hora,
-        },
-      },
-    );
+    const cantidad = args.cantidad ?? 8;
+    const buscar = async (filtro: { id_especialidad?: number; id_profesional?: number }) => {
+      const r = await dsRequest<DsSlot[]>(
+        env,
+        "GET",
+        `/agenda/disponibilidad/fecha/${fecha}/${idSucursal}/${bloques}`,
+        { query: { ...filtro, cantidad, hora } },
+      );
+      return Array.isArray(r) ? r : [];
+    };
 
-    const list = Array.isArray(slots) ? slots : [];
+    let slots = await buscar({ id_especialidad: especialidad?.id });
+    let debug: string | undefined;
+
+    // En Dentalsoft la especialidad de una hora libre sale de la agenda del
+    // profesional; si su agenda no la tiene asignada, el filtro por
+    // especialidad no trae nada. Entonces se buscan los profesionales que
+    // tienen esa especialidad y se consulta por cada uno.
+    if (especialidad && slots.length === 0) {
+      const { ids, raw } = await profesionalesConEspecialidad(env, especialidad);
+      for (const id of ids.slice(0, 4)) slots.push(...(await buscar({ id_profesional: id })));
+      slots.sort((a, b) => `${a.fecha} ${a.inicio}`.localeCompare(`${b.fecha} ${b.inicio}`));
+      slots = slots.slice(0, cantidad);
+      debug = `especialidad ${especialidad.id} "${especialidad.nombre}" sin horas con filtro; profesionales encontrados: [${ids.join(",")}]; horas por profesional: ${slots.length}`;
+      if (ids.length === 0) debug += `; listado: ${raw}`;
+    }
+
+    const list = slots;
     return {
       ok: true,
       output: {
@@ -132,13 +146,52 @@ async function run(args: Args): Promise<ToolResult> {
         })),
         nota:
           list.length === 0
-            ? "No hay horas libres desde esa fecha con esos filtros. Prueba otra fecha o especialidad; no inventes horas."
+            ? "No hay horas libres desde esa fecha con esos filtros. No inventes horas: ofrece tomar sus datos y pasar la conversación a una persona del equipo para que le busque hora."
             : "Ofrece solo estas horas. Para agendar usa dentalsoft_agendar con la fecha, inicio, id_profesional e id_sala exactos de la opción elegida.",
       },
+      debug,
     };
   } catch (err) {
     return { ok: false, output: null, error: failMessage("consultar horas", err), debug: debugOf(err) };
   }
+}
+
+/**
+ * Profesionales que tienen la especialidad, según
+ * GET /profesional/listado/especialidades. La forma exacta de la respuesta no
+ * está en la documentación: se aceptan filas planas (id_profesional +
+ * id_especialidad / nombre_especialidad) o un profesional con una lista
+ * `especialidades`.
+ */
+async function profesionalesConEspecialidad(
+  env: NonNullable<Awaited<ReturnType<typeof getDentalsoftEnv>>>,
+  esp: { id: number; nombre: string },
+): Promise<{ ids: number[]; raw: string }> {
+  const data = await dsRequest<unknown>(env, "GET", "/profesional/listado/especialidades");
+  const raw = JSON.stringify(data ?? null).slice(0, 400);
+  const norm = (v: unknown) =>
+    String(v ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  const matches = (e: Record<string, unknown> | null | undefined) =>
+    !!e &&
+    (Number(e.id_especialidad ?? e.id) === esp.id ||
+      (norm(e.nombre_especialidad ?? e.especialidad ?? e.nombre) !== "" &&
+        norm(e.nombre_especialidad ?? e.especialidad ?? e.nombre) === norm(esp.nombre)));
+  const ids = new Set<number>();
+  const rows = Array.isArray(data) ? data : [];
+  for (const r of rows as Record<string, unknown>[]) {
+    const id = Number(r.id_profesional ?? r.id);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    const nested = r.especialidades;
+    if (Array.isArray(nested)) {
+      if ((nested as Record<string, unknown>[]).some((e) => matches(e))) ids.add(id);
+    } else if (
+      Number(r.id_especialidad) === esp.id ||
+      norm(r.nombre_especialidad ?? r.especialidad) === norm(esp.nombre)
+    ) {
+      ids.add(id);
+    }
+  }
+  return { ids: [...ids], raw };
 }
 
 export const dentalsoftCheckAvailabilityTool: Tool<Args> = {
