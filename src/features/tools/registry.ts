@@ -58,13 +58,14 @@ async function logToolCall(
       type: "tool_call",
       level: result.ok ? "info" : "error",
       workspace_id: ctx.workspaceId,
-      conversation_id: ctx.conversationId,
+      conversation_id: ctx.conversationId || null,
       payload: {
         tool_name: name,
         args_summary: sanitizeArgs(args),
         result_ok: result.ok,
         latency_ms: latencyMs,
         error: result.error ?? null,
+        debug: result.debug ?? null,
         requires_confirmation: result.requiresConfirmation ?? false,
       },
     });
@@ -117,7 +118,7 @@ class ToolRegistry {
       return pendingResult;
     }
 
-    const timeoutMs = opts?.timeoutMs ?? 10_000;
+    const timeoutMs = opts?.timeoutMs ?? tool.timeoutMs ?? 10_000;
     // A "write" tool's side effect (e.g. booking/cancelling an appointment)
     // may have already succeeded even when the HTTP call that reported it
     // times out or throws — retrying would risk repeating the mutation.
@@ -156,7 +157,10 @@ class ToolRegistry {
         // Fire-and-forget logging
         void logToolCall(name, args, result, latencyMs, ctx);
         await reportExecution(result.ok);
-        return result;
+        // `debug` is for the log only: keep it out of what the model sees.
+        const { debug: _debug, ...forModel } = result;
+        void _debug;
+        return forModel;
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
         if (i < retries) {

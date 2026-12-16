@@ -5,6 +5,7 @@ import {
   NOT_CONNECTED,
   dsRequest,
   failMessage,
+  debugOf,
   findPacienteByRut,
   getDentalsoftEnv,
   getSucursalId,
@@ -38,7 +39,7 @@ interface DsCita {
 
 async function run(args: Args): Promise<ToolResult> {
   const env = await getDentalsoftEnv();
-  if (!env) return { ok: false, output: null, error: NOT_CONNECTED };
+  if (!env) return { ok: false, output: null, error: NOT_CONNECTED, debug: "sin credenciales (env o Vault)" };
 
   if (!DATE_RE.test(args.fecha)) {
     return { ok: false, output: null, error: "fecha debe ser YYYY-MM-DD" };
@@ -111,6 +112,7 @@ async function run(args: Args): Promise<ToolResult> {
       ok: false,
       output: null,
       error: failMessage(args.accion === "cancelar" ? "cancelar la cita" : "confirmar la cita", err),
+      debug: debugOf(err),
     };
   }
 }
@@ -120,6 +122,7 @@ export const dentalsoftManageTool: Tool<Args> = {
   description:
     "Confirma o cancela una cita existente en Dentalsoft, identificando al paciente por su RUT y la fecha de la cita. Para reagendar: cancelar y luego agendar una nueva hora.",
   sensitivity: "write",
+  timeoutMs: 30_000,
   schema,
   enabledFor: () => true,
   run,

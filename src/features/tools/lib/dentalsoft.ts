@@ -110,11 +110,26 @@ export const NOT_CONNECTED =
 export class DentalsoftError extends Error {
   readonly status: number;
   readonly detail: string;
-  constructor(status: number, detail: string) {
+  readonly path: string;
+  constructor(status: number, detail: string, path = "") {
     super(`Dentalsoft ${status}`);
     this.status = status;
     this.detail = detail;
+    this.path = path;
   }
+}
+
+/** Límite por llamada HTTP a Dentalsoft. */
+const HTTP_TIMEOUT_MS = 12_000;
+
+/** Detalle técnico para el registro de eventos (no va al modelo). */
+export function debugOf(err: unknown): string {
+  if (err instanceof DentalsoftError) {
+    return `Dentalsoft ${err.status} ${err.path}: ${err.detail}`.slice(0, 500);
+  }
+  const e = err as { name?: string; message?: string; cause?: { code?: string; message?: string } };
+  const cause = e?.cause ? ` (${e.cause.code ?? ""} ${e.cause.message ?? ""})` : "";
+  return `${e?.name ?? "Error"}: ${e?.message ?? String(err)}${cause}`.slice(0, 500);
 }
 
 // ── Token (client_credentials), cacheado por instancia ─────────────────────
@@ -153,22 +168,37 @@ async function getToken(env: DentalsoftEnv, force = false): Promise<string> {
 }
 
 async function requestToken(env: DentalsoftEnv, key: string): Promise<string> {
-  const res = await fetch(`${env.baseUrl}/external/access_token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "client_credentials",
-      client_id: env.clientId,
-      client_secret: env.clientSecret,
-      scope: env.rutClinica,
-    }).toString(),
-  });
-  if (!res.ok) {
-    console.error(
-      `[dentalsoft] access_token ${res.status}:`,
-      (await res.text()).slice(0, 300),
+  const body = new URLSearchParams({
+    grant_type: "client_credentials",
+    client_id: env.clientId,
+    client_secret: env.clientSecret,
+    scope: env.rutClinica,
+  }).toString();
+  // La documentación pone la ruta como /external/access_token bajo el servidor
+  // …/external; si esa ruta no existe (404/405) se prueba …/external/access_token
+  // directo, una sola vez.
+  const urls = [`${env.baseUrl}/external/access_token`];
+  if (env.baseUrl.endsWith("/external")) urls.push(`${env.baseUrl}/access_token`);
+  let res: Response | null = null;
+  let usedUrl = urls[0];
+  for (const url of urls) {
+    usedUrl = url;
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body,
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+    });
+    if (res.status !== 404 && res.status !== 405) break;
+  }
+  if (!res || !res.ok) {
+    const text = res ? (await res.text()).slice(0, 300) : "";
+    console.error(`[dentalsoft] access_token ${res?.status}:`, text);
+    throw new DentalsoftError(
+      res?.status ?? 500,
+      `No se pudo obtener el token: ${text}`,
+      new URL(usedUrl).pathname,
     );
-    throw new DentalsoftError(res.status, "No se pudo obtener el token");
   }
   const data = (await res.json()) as {
     access_token?: string;
@@ -210,6 +240,7 @@ export async function dsRequest<T>(
         ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
       },
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     });
 
   let res = await call(await getToken(env));
@@ -225,7 +256,7 @@ export async function dsRequest<T>(
     } catch {
       /* texto plano */
     }
-    throw new DentalsoftError(res.status, detail);
+    throw new DentalsoftError(res.status, detail, `${method} ${path}`);
   }
   const text = await res.text();
   return (text ? JSON.parse(text) : null) as T;

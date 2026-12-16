@@ -14,6 +14,8 @@ export interface ToolResult {
   output: unknown;
   error?: string;
   requiresConfirmation?: boolean; // SEC-01: true for sensitive tools pending human approval
+  /** Technical detail for the events log only; never sent to the model. */
+  debug?: string;
 }
 
 /**
@@ -53,6 +55,8 @@ export interface Tool<TArgs = unknown> {
   description: string;
   sensitivity: ToolSensitivity;
   schema: ZodSchema<TArgs>;
+  /** Time limit in ms when the caller sets none (default 10 000), for tools that chain several HTTP calls. */
+  timeoutMs?: number;
   enabledFor(workspaceId: string): boolean | Promise<boolean>;
   run(
     args: TArgs,

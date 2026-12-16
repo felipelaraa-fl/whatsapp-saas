@@ -44,6 +44,8 @@ function install(handler: Handler): Call[] {
       auth: headers.get("authorization"),
     };
     calls.push(c);
+    const pre = handler(c);
+    if (pre) return pre;
     if (c.url === `${API}/external/access_token`) {
       return json(200, { token_type: "Bearer", expires_in: "3600", access_token: "tok_1" });
     }
@@ -55,8 +57,6 @@ function install(handler: Handler): Call[] {
     if (c.url.includes("/rest/v1/rpc/get_dentalsoft_credentials")) {
       return json(200, vaultRow ? [vaultRow] : [{ client_id: null, client_secret: null, rut_clinica: null }]);
     }
-    const r = handler(c);
-    if (r) return r;
     return json(500, { mensaje: `unexpected ${c.method} ${c.url}` });
   }) as typeof fetch;
   return calls;
@@ -280,4 +280,20 @@ test("un 401 renueva el token y reintenta una vez", async () => {
   const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT }, ctx);
   assert.equal(r.ok, true, r.error);
   assert.equal(calls.filter((c) => c.url.endsWith("/external/access_token")).length, 2);
+});
+
+test("token: si /external/external/access_token no existe, usa /external/access_token y deja el detalle en debug", async () => {
+  const calls = install((c) => {
+    if (c.url === `${API}/external/access_token`) return json(404, { mensaje: "no existe" });
+    if (c.url === `${API}/access_token`) {
+      return json(200, { token_type: "Bearer", expires_in: "3600", access_token: "tok_2" });
+    }
+    if (c.url.includes("/disponibilidad/")) return json(400, { mensaje: "fecha inválida" });
+    return undefined;
+  });
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT }, ctx);
+  assert.equal(r.ok, false);
+  assert.ok(calls.some((c) => c.url === `${API}/access_token`));
+  assert.ok(calls.filter((c) => c.auth).every((c) => c.auth === "Bearer tok_2"));
+  assert.match(r.debug ?? "", /Dentalsoft 400 GET \/agenda\/disponibilidad.*fecha inválida/);
 });
