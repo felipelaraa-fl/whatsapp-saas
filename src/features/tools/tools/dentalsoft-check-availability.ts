@@ -6,6 +6,7 @@ import {
   NOT_CONNECTED,
   dsRequest,
   failMessage,
+  debugOf,
   findEspecialidad,
   getDentalsoftEnv,
   getSucursalId,
@@ -64,7 +65,7 @@ interface DsSlot {
 
 async function run(args: Args): Promise<ToolResult> {
   const env = await getDentalsoftEnv();
-  if (!env) return { ok: false, output: null, error: NOT_CONNECTED };
+  if (!env) return { ok: false, output: null, error: NOT_CONNECTED, debug: "sin credenciales (env o Vault)" };
 
   if (!DATE_RE.test(args.fecha_desde)) {
     return { ok: false, output: null, error: "fecha_desde debe ser YYYY-MM-DD" };
@@ -136,7 +137,7 @@ async function run(args: Args): Promise<ToolResult> {
       },
     };
   } catch (err) {
-    return { ok: false, output: null, error: failMessage("consultar horas", err) };
+    return { ok: false, output: null, error: failMessage("consultar horas", err), debug: debugOf(err) };
   }
 }
 
@@ -145,6 +146,7 @@ export const dentalsoftCheckAvailabilityTool: Tool<Args> = {
   description:
     "Consulta las próximas horas libres reales en la agenda de Dentalsoft de la clínica. Úsala SIEMPRE antes de ofrecer o agendar una hora; nunca ofrezcas horas que no vengan de aquí.",
   sensitivity: "read",
+  timeoutMs: 30_000,
   schema,
   enabledFor: () => true,
   run,

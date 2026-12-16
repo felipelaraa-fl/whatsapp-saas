@@ -7,6 +7,7 @@ import {
   NOT_CONNECTED,
   dsRequest,
   failMessage,
+  debugOf,
   findPacienteByRut,
   getDentalsoftEnv,
   getSucursalId,
@@ -66,7 +67,7 @@ async function contactPhone(ctx: ToolContext): Promise<string | null> {
 
 async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
   const env = await getDentalsoftEnv();
-  if (!env) return { ok: false, output: null, error: NOT_CONNECTED };
+  if (!env) return { ok: false, output: null, error: NOT_CONNECTED, debug: "sin credenciales (env o Vault)" };
 
   if (!DATE_RE.test(args.fecha) || !TIME_RE.test(args.inicio)) {
     return { ok: false, output: null, error: "fecha debe ser YYYY-MM-DD e inicio HH:MM" };
@@ -168,7 +169,7 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
       },
     };
   } catch (err) {
-    return { ok: false, output: null, error: failMessage("agendar", err) };
+    return { ok: false, output: null, error: failMessage("agendar", err), debug: debugOf(err) };
   }
 }
 
@@ -177,6 +178,7 @@ export const dentalsoftBookTool: Tool<Args> = {
   description:
     "Agenda una hora en Dentalsoft para el paciente (busca su ficha por RUT o la crea si es nuevo). Úsala solo cuando el paciente eligió una de las horas que entregó dentalsoft_disponibilidad y ya tienes su RUT, nombre y apellido.",
   sensitivity: "write",
+  timeoutMs: 30_000,
   schema,
   enabledFor: () => true,
   run,
