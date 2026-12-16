@@ -53,6 +53,14 @@ type Args = z.infer<typeof schema>;
 /** Minutos entre horas de la agenda de la clínica. */
 const GRILLA_MIN = 30;
 
+/** Siguiente hora de la grilla, estrictamente después de hhmm ("HH:MM"), o null si pasa medianoche. */
+function siguienteEnGrilla(hhmm: string): string | null {
+  const [h, m] = hhmm.split(":").map(Number);
+  const t = (Math.floor((h * 60 + m) / GRILLA_MIN) + 1) * GRILLA_MIN;
+  if (!Number.isFinite(t) || t >= 24 * 60) return null;
+  return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+}
+
 function enGrilla(hhmm: string): boolean {
   const [h, m] = hhmm.split(":").map(Number);
   return Number.isInteger(h) && Number.isInteger(m) && (h * 60 + m) % GRILLA_MIN === 0;
@@ -106,35 +114,43 @@ async function run(args: Args): Promise<ToolResult> {
       }
     }
 
-    const slots = await dsRequest<DsSlot[]>(
-      env,
-      "GET",
-      `/agenda/disponibilidad/fecha/${fecha}/${idSucursal}/${bloques}`,
-      {
-        query: {
-          id_especialidad: especialidad?.id,
-          // La API entrega inicios cada bloque (5 min); se piden más y se filtran a la grilla.
-          cantidad: Math.min((args.cantidad ?? 8) * Math.max(1, Math.round(GRILLA_MIN / 5)), 60),
-          hora,
-        },
-      },
-    );
-
-    const raw = Array.isArray(slots) ? slots : [];
-    // La agenda de la clínica va cada 30 minutos (:00 y :30): solo se ofrecen
-    // esas horas, sin repetir el mismo inicio.
+    // La API entrega inicios cada bloque (5 min) y la agenda de la clínica va
+    // cada 30 (:00 y :30). Se pide de a pocas horas (como antes, que la API
+    // acepta), se dejan las de la grilla y, si faltan, se vuelve a pedir desde
+    // la siguiente hora de la grilla. Máximo 6 consultas.
+    const objetivo = args.cantidad ?? 8;
     const seen = new Set<string>();
-    const list = raw
-      .filter((s) => enGrilla(s.inicio))
-      .filter((s) => {
+    const list: DsSlot[] = [];
+    let raw = 0;
+    let qFecha = fecha;
+    let qHora = hora;
+    for (let i = 0; i < 6 && list.length < objetivo; i++) {
+      const page = await dsRequest<DsSlot[]>(
+        env,
+        "GET",
+        `/agenda/disponibilidad/fecha/${qFecha}/${idSucursal}/${bloques}`,
+        { query: { id_especialidad: especialidad?.id, cantidad: 15, hora: qHora } },
+      );
+      const rows = Array.isArray(page) ? page : [];
+      raw += rows.length;
+      for (const s of rows) {
+        if (!enGrilla(s.inicio)) continue;
         const k = `${s.fecha} ${s.inicio.slice(0, 5)} ${s.id_profesional}`;
-        if (seen.has(k)) return false;
+        if (seen.has(k)) continue;
         seen.add(k);
-        return true;
-      })
-      .slice(0, args.cantidad ?? 8);
+        list.push(s);
+      }
+      if (rows.length < 15) break; // no hay más
+      const last = rows[rows.length - 1];
+      const siguiente = siguienteEnGrilla(last.inicio);
+      if (!siguiente) break;
+      qFecha = last.fecha;
+      qHora = siguiente;
+    }
+    list.sort((x, y) => `${x.fecha} ${x.inicio}`.localeCompare(`${y.fecha} ${y.inicio}`));
+    list.splice(objetivo);
     // Registro para revisar contra la agenda (solo horas y profesional, sin pacientes).
-    const debug = `bloques=${bloques} sucursal=${idSucursal} esp=${especialidad?.id ?? "-"} api=${raw.length} ofrecidas=${list.length} -> ${list
+    const debug = `bloques=${bloques} sucursal=${idSucursal} esp=${especialidad?.id ?? "-"} api=${raw} ofrecidas=${list.length} -> ${list
       .map((s) => `${s.fecha} ${s.inicio}-${s.fin} p${s.id_profesional} s${s.id_sala} e${s.id_especialidad ?? "-"}`)
       .join("; ")}`.slice(0, 1500);
     return {

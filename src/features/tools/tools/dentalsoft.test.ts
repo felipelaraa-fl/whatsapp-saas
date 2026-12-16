@@ -312,3 +312,26 @@ test("disponibilidad: solo ofrece horas en la grilla de 30 minutos", async () =>
   const out = r.output as { horas_libres: { inicio: string }[] };
   assert.deepEqual(out.horas_libres.map((h) => h.inicio), ["10:00", "10:30", "11:00"]);
 });
+
+test("disponibilidad: si la primera consulta no alcanza, sigue desde la siguiente hora de la grilla", async () => {
+  const calls = install((c) => {
+    if (c.url.includes("/disponibilidad/")) {
+      const hora = new URL(c.url).searchParams.get("hora") ?? "10:00";
+      const [h, m] = hora.split(":").map(Number);
+      const rows = Array.from({ length: 15 }, (_, i) => {
+        const t = h * 60 + m + i * 5;
+        const hh = `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+        return { fecha: FUT, inicio: hh, fin: hh, id_profesional: 9, id_sala: 1 };
+      });
+      return json(200, rows);
+    }
+    return undefined;
+  });
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT, hora_desde: "10:00", cantidad: 4 }, ctx);
+  assert.equal(r.ok, true, r.error);
+  const out = r.output as { horas_libres: { inicio: string }[] };
+  assert.deepEqual(out.horas_libres.map((x) => x.inicio), ["10:00", "10:30", "11:00", "11:30"]);
+  const pedidas = calls.filter((c) => c.url.includes("/disponibilidad/"));
+  assert.ok(pedidas.every((c) => new URL(c.url).searchParams.get("cantidad") === "15"));
+  assert.equal(new URL(pedidas[1].url).searchParams.get("hora"), "11:30");
+});
