@@ -14,6 +14,7 @@ import {
   minutesToBlocks,
   parseRut,
   todayIn,
+  ULTIMA_HORA,
   type DentalsoftEnv,
 } from "../lib/dentalsoft";
 import { citaActiva, type DsCitaDia } from "@/features/reminders/lib/reminder-helpers";
@@ -76,6 +77,13 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
   }
   if (args.fecha < todayIn(env.timezone)) {
     return { ok: false, output: null, error: "Esa fecha ya pasó. Consulta disponibilidad de nuevo." };
+  }
+  if (args.inicio > ULTIMA_HORA) {
+    return {
+      ok: false,
+      output: null,
+      error: `La última hora que se agenda es a las ${ULTIMA_HORA} (la clínica cierra a las 18:00). Ofrece una hora hasta las ${ULTIMA_HORA}.`,
+    };
   }
   const rut = parseRut(args.rut);
   if (!rut) {
