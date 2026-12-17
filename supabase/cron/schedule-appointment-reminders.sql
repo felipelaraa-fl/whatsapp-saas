@@ -9,7 +9,7 @@
 
 select cron.schedule(
   'appointment-reminders',
-  '*/15 * * * *',          -- cada 15 minutos; el envío empieza a la send_hour local
+  '*/15 * * * *',          -- cada 15 minutos; envía entre send_hour y send_until_hour (18 a 21 por defecto)
   $job$
     select net.http_get(
       url     := '__APP_URL__/api/cron/appointment-reminders',

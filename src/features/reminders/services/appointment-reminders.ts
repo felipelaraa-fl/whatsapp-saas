@@ -3,7 +3,7 @@
  *
  * Lo llama /api/cron/appointment-reminders cada 15 minutos. Por cada
  * workspace con reminder_settings.enabled, desde `send_hour` (hora local de la
- * clínica) toma las citas de dentro de `days_before` días y envía a cada
+ * clínica, hasta `send_until_hour`) toma las citas de dentro de `days_before` días y envía a cada
  * paciente la plantilla aprobada `template_name` con:
  *   {{1}} primer nombre · {{2}} fecha ("jueves 18 de diciembre") · {{3}} hora
  *
@@ -59,6 +59,7 @@ interface ReminderSettings {
   template_name: string;
   template_language: string;
   send_hour: number;
+  send_until_hour: number;
   days_before: number;
 }
 
@@ -123,8 +124,13 @@ async function runWorkspace(
     omitted: 0,
     failed: 0,
   };
-  if (localHour(env.timezone, now) < settings.send_hour) {
+  const hour = localHour(env.timezone, now);
+  if (hour < settings.send_hour) {
     result.skipped = "antes_de_la_hora";
+    return result;
+  }
+  if (hour > settings.send_until_hour) {
+    result.skipped = "despues_de_la_hora";
     return result;
   }
   const fecha = addDays(todayIn(env.timezone, now), settings.days_before);

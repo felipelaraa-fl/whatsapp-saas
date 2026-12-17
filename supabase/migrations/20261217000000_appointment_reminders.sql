@@ -21,7 +21,10 @@ CREATE TABLE IF NOT EXISTS public.reminder_settings (
   template_name TEXT NOT NULL DEFAULT 'recordatorio_cita',
   template_language TEXT NOT NULL DEFAULT 'es',
   -- Hora local (zona de la clínica) desde la que se envían los del día.
-  send_hour SMALLINT NOT NULL DEFAULT 10 CHECK (send_hour BETWEEN 0 AND 23),
+  send_hour SMALLINT NOT NULL DEFAULT 18 CHECK (send_hour BETWEEN 0 AND 23),
+  -- Hora local hasta la que se siguen enviando (citas agendadas tarde): después
+  -- de esta hora no se envía nada para no escribir de noche.
+  send_until_hour SMALLINT NOT NULL DEFAULT 21 CHECK (send_until_hour BETWEEN 0 AND 23),
   -- 1 = el día anterior a la cita.
   days_before SMALLINT NOT NULL DEFAULT 1 CHECK (days_before BETWEEN 1 AND 7),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
