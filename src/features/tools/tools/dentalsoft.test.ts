@@ -335,3 +335,33 @@ test("disponibilidad: si la primera consulta no alcanza, sigue desde la siguient
   assert.ok(pedidas.every((c) => new URL(c.url).searchParams.get("cantidad") === "15"));
   assert.equal(new URL(pedidas[1].url).searchParams.get("hora"), "11:30");
 });
+
+test("gestionar: sin RUT usa la cita del recordatorio de este chat", async () => {
+  const calls = install((c) => {
+    if (c.url.includes("/rest/v1/appointment_reminders")) {
+      return json(200, { cita_id: 321, fecha: FUT, inicio: "10:30" });
+    }
+    if (c.method === "GET" && c.url === `${API}/agenda/cita/321`) {
+      return json(200, { id: 321, fecha: FUT, inicio: "10:30", estado_texto: "Agendada", confirmable: true });
+    }
+    if (c.method === "PUT" && c.url === `${API}/agenda/cita/cambia_estado`) return json(200, { mensaje: "ok", id: 321 });
+    return undefined;
+  });
+  const r = await dentalsoftManageTool.run({ accion: "confirmar" }, ctx);
+  assert.equal(r.ok, true, r.error);
+  const put = JSON.parse(calls.find((c) => c.method === "PUT")!.body!);
+  assert.deepEqual(put, { id: 321, estado: "confirmar_wspp" });
+  const q = calls.find((c) => c.url.includes("/rest/v1/appointment_reminders"))!;
+  assert.ok(q.url.includes("conversation_id=eq.conv_1"));
+});
+
+test("gestionar: sin RUT y sin recordatorio pide el RUT y no cambia nada", async () => {
+  const calls = install((c) => {
+    if (c.url.includes("/rest/v1/appointment_reminders")) return json(200, null);
+    return undefined;
+  });
+  const r = await dentalsoftManageTool.run({ accion: "cancelar" }, ctx);
+  assert.equal(r.ok, false);
+  assert.match(r.error ?? "", /RUT/);
+  assert.ok(!calls.some((c) => c.method === "PUT"));
+});

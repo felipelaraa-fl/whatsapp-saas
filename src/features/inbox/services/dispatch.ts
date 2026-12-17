@@ -91,6 +91,12 @@ export interface DispatchTemplateParams {
   templateLanguage?: string;
   components?: TemplateComponents;
   senderUserId?: string;
+  /**
+   * The template text as the contact reads it (variables filled in). Stored as
+   * the message body so the inbox and the agent's history show what was said;
+   * defaults to the template name.
+   */
+  bodyText?: string;
 }
 
 export interface DispatchResult {
@@ -559,6 +565,7 @@ export async function dispatchTemplate(
     templateLanguage = "es",
     components,
     senderUserId,
+    bodyText,
   } = params;
 
   const supabase = svc();
@@ -589,7 +596,7 @@ export async function dispatchTemplate(
     conversation_id: conversationId,
     direction: "out",
     type: "template",
-    body: templateName,
+    body: bodyText?.trim() || templateName,
     sender_user_id: senderUserId ?? null,
     meta: rowMeta,
   });
