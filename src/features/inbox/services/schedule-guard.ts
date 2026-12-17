@@ -36,6 +36,28 @@ export interface ScheduleBlock {
 export interface AiSchedule {
   enabled: boolean;
   blocks: ScheduleBlock[];
+  /**
+   * Phones (any format) the agent answers even inside the blocks: lets a
+   * tester talk to the agent while it stays silent for everyone else.
+   */
+  bypass_phones?: string[];
+}
+
+/** Last 8 digits: enough to match a Chilean mobile in any format. */
+function phoneKey(phone: string): string {
+  return phone.replace(/\D/g, "").slice(-8);
+}
+
+/** True when `phone` is on the schedule's bypass list. */
+export function isBypassPhone(
+  schedule: Pick<AiSchedule, "bypass_phones">,
+  phone: string | null | undefined,
+): boolean {
+  const list = Array.isArray(schedule.bypass_phones) ? schedule.bypass_phones : [];
+  if (!phone || list.length === 0) return false;
+  const key = phoneKey(phone);
+  if (key.length < 8) return false;
+  return list.some((p) => typeof p === "string" && phoneKey(p) === key);
 }
 
 /** Parse "HH:MM" into total minutes since midnight. */
@@ -124,8 +146,21 @@ export async function loadAiSchedule(
  */
 export async function shouldAbstainForSchedule(
   workspaceId: string,
+  contactId?: string,
 ): Promise<boolean> {
   const { schedule, timezone } = await loadAiSchedule(workspaceId);
   if (!schedule) return false;
-  return isWithinHumanHours(schedule, timezone);
+  if (!isWithinHumanHours(schedule, timezone)) return false;
+  if (contactId && (schedule.bypass_phones?.length ?? 0) > 0) {
+    const { data } = await svc()
+      .from("contacts")
+      .select("phone")
+      .eq("id", contactId)
+      .eq("workspace_id", workspaceId)
+      .maybeSingle();
+    if (isBypassPhone(schedule, (data as { phone?: string } | null)?.phone)) {
+      return false;
+    }
+  }
+  return true;
 }
