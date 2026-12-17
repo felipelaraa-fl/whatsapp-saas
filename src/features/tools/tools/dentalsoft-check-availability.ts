@@ -13,6 +13,7 @@ import {
   minutesToBlocks,
   todayIn,
   horaMinimaHoy,
+  ULTIMA_HORA,
 } from "../lib/dentalsoft";
 import { addDays } from "@/features/reminders/lib/reminder-helpers";
 
@@ -149,6 +150,7 @@ async function run(args: Args): Promise<ToolResult> {
       for (const s of rows) {
         if (!enGrilla(s.inicio)) continue;
         if (minimaHoy && s.fecha === today && s.inicio.slice(0, 5) < minimaHoy) continue;
+        if (s.inicio.slice(0, 5) > ULTIMA_HORA) continue;
         const k = `${s.fecha} ${s.inicio.slice(0, 5)} ${s.id_profesional}`;
         if (seen.has(k)) continue;
         seen.add(k);
