@@ -6,6 +6,8 @@ import {
   citaActiva,
   fechaTexto,
   localHour,
+  localMinutes,
+  reminderWindow,
   maskPhone,
   patientFromCita,
   primerNombre,
@@ -59,4 +61,23 @@ test("primerNombre y maskPhone", () => {
   assert.equal(primerNombre("ANA MARIA PEREZ"), "Ana");
   assert.equal(primerNombre(null), "");
   assert.equal(maskPhone("+56912345678"), "+569****5678");
+});
+
+test("reminderWindow: tarde hasta las 21:00, mañana a las 9:00", () => {
+  const cfg = { send_hour: 18, send_until_hour: 21, morning_hour: 9 };
+  const at = (h: number, m: number) => reminderWindow(h * 60 + m, cfg);
+  assert.equal(at(17, 45), null);
+  assert.equal(at(18, 0), "tarde");
+  assert.equal(at(20, 45), "tarde");
+  assert.equal(at(21, 0), "tarde"); // quien agendó 20:59 recibe a las 21:00
+  assert.equal(at(21, 1), "tarde"); // holgura del cron
+  assert.equal(at(21, 15), null); // agendado después de las 21: al día siguiente
+  assert.equal(at(9, 0), "manana");
+  assert.equal(at(9, 14), "manana");
+  assert.equal(at(9, 15), null);
+  assert.equal(reminderWindow(9 * 60, { ...cfg, morning_hour: null }), null);
+});
+
+test("localMinutes usa la zona de la clínica", () => {
+  assert.equal(localMinutes("America/Santiago", new Date("2026-12-17T13:30:00Z")), 10 * 60 + 30);
 });
