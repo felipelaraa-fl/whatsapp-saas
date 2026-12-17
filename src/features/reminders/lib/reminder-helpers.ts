@@ -31,6 +31,46 @@ export function localHour(tz: string, now = new Date()): number {
   return Number(h);
 }
 
+/** Minutos desde medianoche en la zona de la clínica. */
+export function localMinutes(tz: string, now = new Date()): number {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: tz,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+  const m = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+  return h * 60 + m;
+}
+
+/** Holgura para que la ejecución de las HH:00 (cron cada 15 min) cuente como "HH:00". */
+export const CRON_GRACE_MIN = 5;
+const CRON_EVERY_MIN = 15;
+
+/**
+ * Qué toca enviar ahora:
+ * - "tarde": desde send_hour hasta send_until_hour (inclusive HH:00) → citas
+ *   de mañana (days_before). Quien agenda antes de esa hora recibe el
+ *   recordatorio en la siguiente ejecución (≤ 15 min).
+ * - "manana": a morning_hour (una sola ejecución) → citas de HOY que no
+ *   recibieron recordatorio (agendadas después del cierre de la tarde).
+ * - null: nada.
+ */
+export function reminderWindow(
+  minutes: number,
+  cfg: { send_hour: number; send_until_hour: number; morning_hour?: number | null },
+): "tarde" | "manana" | null {
+  if (minutes >= cfg.send_hour * 60 && minutes <= cfg.send_until_hour * 60 + CRON_GRACE_MIN) {
+    return "tarde";
+  }
+  const morning = cfg.morning_hour;
+  if (typeof morning === "number" && minutes >= morning * 60 && minutes < morning * 60 + CRON_EVERY_MIN) {
+    return "manana";
+  }
+  return null;
+}
+
 /** "jueves 18 de diciembre" */
 export function fechaTexto(date: string): string {
   return new Date(`${date}T12:00:00Z`)

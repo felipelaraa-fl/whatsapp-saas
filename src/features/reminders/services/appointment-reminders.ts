@@ -1,10 +1,15 @@
 /**
  * Recordatorios de citas de Dentalsoft por WhatsApp.
  *
- * Lo llama /api/cron/appointment-reminders cada 15 minutos. Por cada
- * workspace con reminder_settings.enabled, desde `send_hour` (hora local de la
- * clínica, hasta `send_until_hour`) toma las citas de dentro de `days_before` días y envía a cada
- * paciente la plantilla aprobada `template_name` con:
+ * Lo llama /api/cron/appointment-reminders cada 15 minutos (Dentalsoft no
+ * avisa cuando se agenda, así que se revisa la agenda). Por cada workspace con
+ * reminder_settings.enabled:
+ *   - de `send_hour` a `send_until_hour` (hora local, HH:00 inclusive): citas
+ *     de dentro de `days_before` días. Quien agenda en ese rango recibe el
+ *     recordatorio a los ≤ 15 min.
+ *   - a `morning_hour` (una ejecución): citas de HOY sin recordatorio, es
+ *     decir, las agendadas después del cierre de la tarde.
+ * Envía a cada paciente la plantilla aprobada `template_name` con:
  *   {{1}} primer nombre · {{2}} fecha ("jueves 18 de diciembre") · {{3}} hora
  *
  * appointment_reminders tiene una fila por cita y modo, que se reserva ANTES
@@ -37,7 +42,8 @@ import {
   citaActiva,
   fechaTexto,
   horaTexto,
-  localHour,
+  localMinutes,
+  reminderWindow,
   maskPhone,
   patientFromCita,
   primerNombre,
@@ -61,6 +67,8 @@ interface ReminderSettings {
   send_hour: number;
   send_until_hour: number;
   days_before: number;
+  /** Hora de la pasada de la mañana (citas de hoy sin recordatorio). Por defecto 9; null la apaga. */
+  morning_hour?: number | null;
   /**
    * Modo de prueba con envío real acotado: si tiene números (E.164), en modo
    * real solo ellos reciben el recordatorio; el resto queda registrado como
@@ -130,16 +138,15 @@ async function runWorkspace(
     omitted: 0,
     failed: 0,
   };
-  const hour = localHour(env.timezone, now);
-  if (hour < settings.send_hour) {
-    result.skipped = "antes_de_la_hora";
+  const minutes = localMinutes(env.timezone, now);
+  const morningHour = settings.morning_hour === undefined ? 9 : settings.morning_hour;
+  const ventana = reminderWindow(minutes, { ...settings, morning_hour: morningHour });
+  if (!ventana) {
+    result.skipped = "fuera_de_horario";
     return result;
   }
-  if (hour > settings.send_until_hour) {
-    result.skipped = "despues_de_la_hora";
-    return result;
-  }
-  const fecha = addDays(todayIn(env.timezone, now), settings.days_before);
+  const today = todayIn(env.timezone, now);
+  const fecha = ventana === "tarde" ? addDays(today, settings.days_before) : today;
   result.fecha = fecha;
   const mode = settings.dry_run ? "dry_run" : "live";
 
@@ -168,7 +175,14 @@ async function runWorkspace(
     "GET",
     `/agenda/dia_sucursal/${fecha}/${idSucursal}`,
   );
-  const citas = (Array.isArray(raw) ? raw : []).filter(citaActiva);
+  // En la pasada de la mañana solo citas que todavía no empiezan.
+  const minInicio =
+    ventana === "manana"
+      ? `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`
+      : null;
+  const citas = (Array.isArray(raw) ? raw : [])
+    .filter(citaActiva)
+    .filter((c) => !minInicio || String(c.inicio).slice(0, 5) > minInicio);
   result.citas = citas.length;
   if (citas.length === 0) return result;
 
