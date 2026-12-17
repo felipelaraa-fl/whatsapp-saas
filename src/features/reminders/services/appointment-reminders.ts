@@ -61,6 +61,12 @@ interface ReminderSettings {
   send_hour: number;
   send_until_hour: number;
   days_before: number;
+  /**
+   * Modo de prueba con envío real acotado: si tiene números (E.164), en modo
+   * real solo ellos reciben el recordatorio; el resto queda registrado como
+   * prueba (dry_run), sin enviarse.
+   */
+  test_phones: string[] | null;
 }
 
 export interface WorkspaceRunResult {
@@ -166,12 +172,14 @@ async function runWorkspace(
   result.citas = citas.length;
   if (citas.length === 0) return result;
 
-  // Citas que ya tienen fila (enviada, omitida o en curso) en este modo.
+  // Citas que ya tienen fila (enviada, omitida o en curso) en este modo. Con
+  // números de prueba, una cita ya registrada como prueba tampoco se repite.
+  const restricted = mode === "live" && testPhones(settings).length > 0;
   const { data: done } = await supabase
     .from("appointment_reminders")
     .select("cita_id")
     .eq("workspace_id", settings.workspace_id)
-    .eq("mode", mode)
+    .in("mode", restricted ? ["live", "dry_run"] : [mode])
     .in("cita_id", citas.map((c) => c.id as number));
   const doneIds = new Set((done ?? []).map((r) => Number(r.cita_id)));
 
@@ -258,6 +266,24 @@ async function remindOne(
 
   const variables = [primerNombre(nombre) || "paciente", fechaTexto(fecha), inicio];
 
+  // Envío real acotado a los números de prueba: los demás quedan como prueba.
+  const allowed = testPhones(settings);
+  if (mode === "live" && allowed.length > 0 && !allowed.includes(phone)) {
+    await supabase.from("appointment_reminders").delete().eq("id", rowId);
+    await supabase.from("appointment_reminders").insert({
+      workspace_id: settings.workspace_id,
+      cita_id: citaId,
+      mode: "dry_run",
+      fecha,
+      inicio,
+      status: "dry_run",
+      paciente_nombre: nombre,
+      phone: maskPhone(phone),
+      reason: `no está en test_phones; se enviaría: ${variables.join(" | ")}`,
+    });
+    return "dry_run";
+  }
+
   if (mode === "dry_run") {
     await finish({
       status: "dry_run",
@@ -307,6 +333,12 @@ async function remindOne(
     reason: sent.ok ? null : (sent.errorCode ?? sent.error ?? "error"),
   });
   return sent.ok ? "sent" : "failed";
+}
+
+function testPhones(settings: ReminderSettings): string[] {
+  return (settings.test_phones ?? [])
+    .map((p) => celularE164(p, "56") ?? p.trim())
+    .filter(Boolean);
 }
 
 async function ensureContact(
