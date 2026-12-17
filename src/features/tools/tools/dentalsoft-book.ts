@@ -14,7 +14,9 @@ import {
   minutesToBlocks,
   parseRut,
   todayIn,
+  type DentalsoftEnv,
 } from "../lib/dentalsoft";
+import { citaActiva, type DsCitaDia } from "@/features/reminders/lib/reminder-helpers";
 
 const schema = z.object({
   fecha: z.string().describe("Fecha de la hora elegida, YYYY-MM-DD, tal cual la entregó dentalsoft_disponibilidad."),
@@ -131,6 +133,19 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
       minutesToBlocks(env, args.duracion_minutos ?? 30),
     ]);
 
+    // Nunca dos horas el mismo día para el mismo paciente: si el modelo vuelve
+    // a agendar (p. ej. tras un "ok, nos vemos"), no se duplica la reserva.
+    if (!nuevo) {
+      const existente = await citaDelDia(env, args.fecha, idSucursal, paciente.id);
+      if (existente) {
+        return {
+          ok: false,
+          output: { fecha: args.fecha, inicio: existente },
+          error: `El paciente YA tiene una hora agendada ese día a las ${existente}. No agendes otra ni ofrezcas más horas: confírmale la que tiene. Si pide cambiarla, primero cancela esa con dentalsoft_gestionar_cita y después agenda la nueva.`,
+        };
+      }
+    }
+
     const observacion = [
       "Agendada por WhatsApp (asistente virtual)",
       args.motivo?.trim() ? `Motivo: ${args.motivo.trim()}` : null,
@@ -170,6 +185,24 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
     };
   } catch (err) {
     return { ok: false, output: null, error: failMessage("agendar", err), debug: debugOf(err) };
+  }
+}
+
+/** Hora (HH:MM) de la cita activa del paciente ese día, o null. Si la consulta falla, no bloquea. */
+async function citaDelDia(
+  env: DentalsoftEnv,
+  fecha: string,
+  idSucursal: number,
+  idPaciente: number,
+): Promise<string | null> {
+  try {
+    const citas = await dsRequest<DsCitaDia[]>(env, "GET", `/agenda/dia_sucursal/${fecha}/${idSucursal}`);
+    const mia = (Array.isArray(citas) ? citas : []).find(
+      (c) => (c as { id_paciente?: number }).id_paciente === idPaciente && citaActiva(c),
+    );
+    return mia ? String(mia.inicio).slice(0, 5) : null;
+  } catch {
+    return null;
   }
 }
 

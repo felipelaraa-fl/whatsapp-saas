@@ -205,6 +205,40 @@ test("agendar paciente existente: no crea ficha y crea la cita", async () => {
   assert.match(cita.observacion, /WhatsApp/);
 });
 
+test("agendar: si el paciente ya tiene hora ese día, no crea otra", async () => {
+  const calls = install((c) => {
+    if (c.url.startsWith(`${API}/paciente/datos`)) {
+      return json(200, { id: 55, cedula: "12345678-5", nombre: "Ana Pérez" });
+    }
+    if (c.url.includes("/agenda/dia_sucursal/")) {
+      return json(200, [
+        { id: 1, id_paciente: 99, inicio: "10:00:00", estado_texto: "No confirmado" },
+        { id: 2, id_paciente: 55, inicio: "11:00:00", estado_texto: "No confirmado" },
+      ]);
+    }
+    return undefined;
+  });
+  const r = await dentalsoftBookTool.run(BOOK, ctx);
+  assert.equal(r.ok, false);
+  assert.match(r.error ?? "", /YA tiene una hora .* 11:00/);
+  assert.ok(!calls.some((c) => c.method === "POST" && c.url === `${API}/agenda/cita`));
+});
+
+test("agendar: una cita cancelada ese día no impide agendar", async () => {
+  install((c) => {
+    if (c.url.startsWith(`${API}/paciente/datos`)) {
+      return json(200, { id: 55, cedula: "12345678-5", nombre: "Ana Pérez" });
+    }
+    if (c.url.includes("/agenda/dia_sucursal/")) {
+      return json(200, [{ id: 2, id_paciente: 55, inicio: "11:00:00", estado_texto: "Cancelado" }]);
+    }
+    if (c.method === "POST" && c.url === `${API}/agenda/cita`) return json(200, { mensaje: "ok", id_cita: 902 });
+    return undefined;
+  });
+  const r = await dentalsoftBookTool.run(BOOK, ctx);
+  assert.equal(r.ok, true, r.error);
+});
+
 test("agendar paciente nuevo sin email: pide el email y no crea nada", async () => {
   const calls = install((c) => (c.url.startsWith(`${API}/paciente/datos`) ? json(404, { mensaje: "no" }) : undefined));
   const r = await dentalsoftBookTool.run(BOOK, ctx);
