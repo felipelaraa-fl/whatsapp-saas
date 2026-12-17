@@ -12,7 +12,9 @@ import {
   getSucursalId,
   minutesToBlocks,
   todayIn,
+  horaMinimaHoy,
 } from "../lib/dentalsoft";
+import { addDays } from "@/features/reminders/lib/reminder-helpers";
 
 const schema = z.object({
   fecha_desde: z
@@ -92,8 +94,19 @@ async function run(args: Args): Promise<ToolResult> {
 
   // La API responde 400 a fechas pasadas: se parte desde hoy.
   const today = todayIn(env.timezone);
-  const fecha = args.fecha_desde < today ? today : args.fecha_desde;
-  const hora = args.fecha_desde < today ? undefined : args.hora_desde;
+  let fecha = args.fecha_desde < today ? today : args.fecha_desde;
+  let hora = args.fecha_desde < today ? undefined : args.hora_desde;
+  // Hoy solo se ofrecen horas con al menos 1 h 30 de anticipación
+  // (si escriben a las 9:00, desde las 10:30).
+  const minimaHoy = fecha === today ? horaMinimaHoy(env.timezone) : null;
+  if (fecha === today) {
+    if (!minimaHoy) {
+      fecha = addDays(today, 1);
+      hora = undefined;
+    } else if (!hora || hora < minimaHoy) {
+      hora = minimaHoy;
+    }
+  }
   const minutos = args.duracion_minutos ?? 30;
 
   try {
@@ -135,6 +148,7 @@ async function run(args: Args): Promise<ToolResult> {
       raw += rows.length;
       for (const s of rows) {
         if (!enGrilla(s.inicio)) continue;
+        if (minimaHoy && s.fecha === today && s.inicio.slice(0, 5) < minimaHoy) continue;
         const k = `${s.fecha} ${s.inicio.slice(0, 5)} ${s.id_profesional}`;
         if (seen.has(k)) continue;
         seen.add(k);
