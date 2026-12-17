@@ -18,6 +18,7 @@ import {
   type DentalsoftEnv,
 } from "../lib/dentalsoft";
 import { citaActiva, type DsCitaDia } from "@/features/reminders/lib/reminder-helpers";
+import { latestReminderForConversation } from "@/features/reminders/services/appointment-reminders";
 
 const schema = z.object({
   fecha: z.string().describe("Fecha de la hora elegida, YYYY-MM-DD, tal cual la entregó dentalsoft_disponibilidad."),
@@ -31,9 +32,14 @@ const schema = z.object({
     .max(240)
     .optional()
     .describe("La misma duración usada al consultar disponibilidad (por defecto 30)."),
-  rut: z.string().describe("RUT del paciente con dígito verificador, ej: 12.345.678-5."),
-  nombre: z.string().min(1).describe("Nombre(s) del paciente."),
-  apellido_paterno: z.string().min(1).describe("Apellido paterno del paciente."),
+  rut: z
+    .string()
+    .optional()
+    .describe(
+      "RUT del paciente con dígito verificador, ej: 12.345.678-5. OMÍTELO solo para REAGENDAR la cita del recordatorio de este chat: la herramienta usa la ficha de esa cita, agenda la nueva hora y cancela la anterior.",
+    ),
+  nombre: z.string().optional().describe("Nombre(s) del paciente. Obligatorio si es paciente nuevo."),
+  apellido_paterno: z.string().optional().describe("Apellido paterno. Obligatorio si es paciente nuevo."),
   apellido_materno: z.string().optional().describe("Apellido materno, si lo dio."),
   email: z
     .string()
@@ -85,8 +91,28 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
       error: `La última hora que se agenda es a las ${ULTIMA_HORA} (la clínica cierra a las 18:00). Ofrece una hora hasta las ${ULTIMA_HORA}.`,
     };
   }
-  const rut = parseRut(args.rut);
-  if (!rut) {
+  // Sin RUT: reagendar la cita del recordatorio de este chat.
+  let reagenda: { cita_id: number; fecha: string; inicio: string } | null = null;
+  let paciente: { id: number; cedula?: string; nombre?: string } | null = null;
+  const rut = args.rut ? parseRut(args.rut) : null;
+  if (!args.rut) {
+    try {
+      reagenda = await latestReminderForConversation(ctx.workspaceId, ctx.conversationId, todayIn(env.timezone));
+      if (reagenda) {
+        const anterior = await dsRequest<{ id_paciente?: number }>(env, "GET", `/agenda/cita/${reagenda.cita_id}`);
+        if (typeof anterior?.id_paciente === "number") paciente = { id: anterior.id_paciente };
+      }
+    } catch (err) {
+      return { ok: false, output: null, error: "No pude revisar la cita del recordatorio. Pídele el RUT al paciente.", debug: debugOf(err) };
+    }
+    if (!paciente) {
+      return {
+        ok: false,
+        output: null,
+        error: "Este chat no tiene una cita de recordatorio para reagendar: pídele el RUT al paciente (y nombre y apellido si es nuevo).",
+      };
+    }
+  } else if (!rut) {
     return {
       ok: false,
       output: null,
@@ -95,10 +121,13 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
   }
 
   try {
-    let paciente = await findPacienteByRut(env, rut);
     let nuevo = false;
+    if (!paciente && rut) paciente = await findPacienteByRut(env, rut);
 
-    if (!paciente) {
+    if (!paciente && rut) {
+      if (!args.nombre?.trim() || !args.apellido_paterno?.trim()) {
+        return { ok: false, output: null, error: "Es paciente nuevo: faltan su nombre y apellido paterno. Pídeselos." };
+      }
       const email = args.email?.trim();
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return {
@@ -119,8 +148,8 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
           body: {
             cedula: rut.dashed,
             tipo_cedula_texto: "RUT",
-            nombre: args.nombre.trim(),
-            apellido_paterno: args.apellido_paterno.trim(),
+            nombre: args.nombre!.trim(),
+            apellido_paterno: args.apellido_paterno!.trim(),
             ...(args.apellido_materno?.trim()
               ? { apellido_materno: args.apellido_materno.trim() }
               : {}),
@@ -136,6 +165,10 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
       nuevo = true;
     }
 
+    if (!paciente) {
+      return { ok: false, output: null, error: "No encontré la ficha del paciente. Pídele su RUT." };
+    }
+
     const [idSucursal, bloques] = await Promise.all([
       getSucursalId(env),
       minutesToBlocks(env, args.duracion_minutos ?? 30),
@@ -144,7 +177,7 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
     // Nunca dos horas el mismo día para el mismo paciente: si el modelo vuelve
     // a agendar (p. ej. tras un "ok, nos vemos"), no se duplica la reserva.
     if (!nuevo) {
-      const existente = await citaDelDia(env, args.fecha, idSucursal, paciente.id);
+      const existente = await citaDelDia(env, args.fecha, idSucursal, paciente.id, reagenda?.cita_id);
       if (existente) {
         return {
           ok: false,
@@ -180,6 +213,19 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
       },
     );
 
+    // Reagendar: la cita del recordatorio se cancela una vez creada la nueva.
+    let anteriorCancelada: boolean | null = null;
+    if (reagenda) {
+      try {
+        await dsRequest(env, "PUT", "/agenda/cita/cambia_estado", {
+          body: { id: reagenda.cita_id, estado: "cancelar" },
+        });
+        anteriorCancelada = true;
+      } catch {
+        anteriorCancelada = false;
+      }
+    }
+
     return {
       ok: true,
       output: {
@@ -188,7 +234,14 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
         inicio: args.inicio,
         paciente_nuevo: nuevo,
         mensaje: cita?.mensaje ?? "Cita creada",
-        nota: "La hora quedó agendada en Dentalsoft. Confírmasela al paciente con fecha y hora, y envía el mensaje de los 15 minutos de tolerancia.",
+        ...(reagenda
+          ? { cita_anterior: { fecha: reagenda.fecha, inicio: reagenda.inicio, cancelada: anteriorCancelada } }
+          : {}),
+        nota: reagenda
+          ? anteriorCancelada
+            ? `Hora reagendada: la nueva quedó en Dentalsoft y la anterior (${reagenda.fecha} ${reagenda.inicio}) quedó cancelada. No llames a dentalsoft_gestionar_cita. Confírmale la nueva hora y el margen de 15 minutos.`
+            : `La nueva hora quedó agendada, pero no pude cancelar la anterior (${reagenda.fecha} ${reagenda.inicio}): cancélala con dentalsoft_gestionar_cita accion "cancelar" sin rut. Luego confírmale la nueva hora.`
+          : "La hora quedó agendada en Dentalsoft. Confírmasela al paciente con fecha y hora, y envía el mensaje de los 15 minutos de tolerancia.",
       },
     };
   } catch (err) {
@@ -202,11 +255,15 @@ async function citaDelDia(
   fecha: string,
   idSucursal: number,
   idPaciente: number,
+  excluirCitaId?: number,
 ): Promise<string | null> {
   try {
     const citas = await dsRequest<DsCitaDia[]>(env, "GET", `/agenda/dia_sucursal/${fecha}/${idSucursal}`);
     const mia = (Array.isArray(citas) ? citas : []).find(
-      (c) => (c as { id_paciente?: number }).id_paciente === idPaciente && citaActiva(c),
+      (c) =>
+        (c as { id_paciente?: number }).id_paciente === idPaciente &&
+        c.id !== excluirCitaId &&
+        citaActiva(c),
     );
     return mia ? String(mia.inicio).slice(0, 5) : null;
   } catch {
@@ -217,7 +274,7 @@ async function citaDelDia(
 export const dentalsoftBookTool: Tool<Args> = {
   name: "dentalsoft_agendar",
   description:
-    "Agenda una hora en Dentalsoft para el paciente (busca su ficha por RUT o la crea si es nuevo). Úsala solo cuando el paciente eligió una de las horas que entregó dentalsoft_disponibilidad y ya tienes su RUT, nombre y apellido.",
+    "Agenda una hora en Dentalsoft para el paciente (busca su ficha por RUT o la crea si es nuevo). Úsala solo cuando el paciente eligió una de las horas que entregó dentalsoft_disponibilidad. Necesita el RUT (y nombre y apellido si es nuevo), SALVO al reagendar la cita del recordatorio de este chat: ahí llámala SIN rut y ella misma cancela la hora anterior.",
   sensitivity: "write",
   timeoutMs: 30_000,
   schema,

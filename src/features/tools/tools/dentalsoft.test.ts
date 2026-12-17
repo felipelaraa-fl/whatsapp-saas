@@ -431,3 +431,39 @@ test("disponibilidad: no ofrece horas después de las 17:00", async () => {
   const out = r.output as { horas_libres: { inicio: string }[] };
   assert.deepEqual(out.horas_libres.map((h) => h.inicio), ["16:30", "17:00"]);
 });
+
+test("reagendar sin RUT: usa la ficha del recordatorio, agenda y cancela la anterior", async () => {
+  const calls = install((c) => {
+    if (c.url.includes("/rest/v1/appointment_reminders")) {
+      return json(200, { cita_id: 321, fecha: FUT, inicio: "11:00" });
+    }
+    if (c.method === "GET" && c.url === `${API}/agenda/cita/321`) {
+      return json(200, { id: 321, id_paciente: 55, fecha: FUT, inicio: "11:00", estado_texto: "Agendada" });
+    }
+    if (c.url.includes("/agenda/dia_sucursal/")) {
+      // La cita del recordatorio es del mismo día: no debe bloquear el cambio.
+      return json(200, [{ id: 321, id_paciente: 55, inicio: "11:00:00", estado_texto: "Agendada" }]);
+    }
+    if (c.method === "POST" && c.url === `${API}/agenda/cita`) return json(200, { mensaje: "ok", id_cita: 950 });
+    if (c.method === "PUT" && c.url === `${API}/agenda/cita/cambia_estado`) return json(200, { mensaje: "ok" });
+    return undefined;
+  });
+  const { rut: _rut, nombre: _n, apellido_paterno: _a, ...sinRut } = BOOK;
+  const r = await dentalsoftBookTool.run({ ...sinRut, inicio: "12:00" }, ctx);
+  assert.equal(r.ok, true, r.error);
+  assert.ok(!calls.some((c) => c.url.includes("/paciente/")));
+  const cita = JSON.parse(calls.find((c) => c.method === "POST" && c.url === `${API}/agenda/cita`)!.body!);
+  assert.equal(cita.paciente, 55);
+  const put = JSON.parse(calls.find((c) => c.method === "PUT")!.body!);
+  assert.deepEqual(put, { id: 321, estado: "cancelar" });
+  assert.equal((r.output as { cita_anterior: { cancelada: boolean } }).cita_anterior.cancelada, true);
+});
+
+test("agendar sin RUT y sin recordatorio pide el RUT y no agenda", async () => {
+  const calls = install((c) => (c.url.includes("/rest/v1/appointment_reminders") ? json(200, null) : undefined));
+  const { rut: _rut, ...sinRut } = BOOK;
+  const r = await dentalsoftBookTool.run(sinRut, ctx);
+  assert.equal(r.ok, false);
+  assert.match(r.error ?? "", /RUT/);
+  assert.ok(!calls.some((c) => c.method === "POST" && c.url.includes("/agenda/cita")));
+});
