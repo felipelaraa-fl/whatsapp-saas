@@ -3,7 +3,7 @@ import { beforeEach, test } from "node:test";
 import { dentalsoftCheckAvailabilityTool } from "./dentalsoft-check-availability.ts";
 import { dentalsoftBookTool } from "./dentalsoft-book.ts";
 import { dentalsoftManageTool } from "./dentalsoft-manage.ts";
-import { parseRut, resetDentalsoftCache } from "../lib/dentalsoft.ts";
+import { horaMinimaHoy, parseRut, resetDentalsoftCache } from "../lib/dentalsoft.ts";
 import type { ToolContext } from "../core/tool";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = "https://fake.supabase.co";
@@ -398,4 +398,13 @@ test("gestionar: sin RUT y sin recordatorio pide el RUT y no cambia nada", async
   assert.equal(r.ok, false);
   assert.match(r.error ?? "", /RUT/);
   assert.ok(!calls.some((c) => c.method === "PUT"));
+});
+
+test("horaMinimaHoy: 1 h 30 de anticipación en hora de Chile", () => {
+  // 12:00 UTC = 09:00 en Santiago (UTC-3 en diciembre).
+  assert.equal(horaMinimaHoy("America/Santiago", new Date("2026-12-17T12:00:00Z")), "10:30");
+  // 18:00 UTC = 15:00 → 16:30.
+  assert.equal(horaMinimaHoy("America/Santiago", new Date("2026-12-17T18:00:00Z")), "16:30");
+  // 23:00 en Santiago → ya no queda día.
+  assert.equal(horaMinimaHoy("America/Santiago", new Date("2026-12-18T02:00:00Z")), null);
 });

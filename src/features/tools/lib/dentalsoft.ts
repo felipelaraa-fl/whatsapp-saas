@@ -361,6 +361,27 @@ export function todayIn(tz: string, now = new Date()): string {
   return now.toLocaleDateString("sv-SE", { timeZone: tz });
 }
 
+/** Minutos de anticipación mínima para ofrecer una hora de hoy (regla de la clínica). */
+export const MARGEN_HOY_MIN = 90;
+
+/**
+ * Hora mínima (HH:MM) que se puede ofrecer HOY: ahora + margen, en la zona de
+ * la clínica. `null` si ya no queda día (pasa de 23:59).
+ */
+export function horaMinimaHoy(tz: string, now = new Date(), margenMin = MARGEN_HOY_MIN): string | null {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: tz,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+  const m = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+  const total = h * 60 + m + margenMin;
+  if (total >= 24 * 60) return null;
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
 export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
