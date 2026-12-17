@@ -76,7 +76,10 @@ export async function decide(opts: {
 
   // 2b. Check if we're within human business hours (agent schedule)
   try {
-    const withinHumanHours = await shouldAbstainForSchedule(workspaceId);
+    const withinHumanHours = await shouldAbstainForSchedule(
+      workspaceId,
+      contactId,
+    );
     if (withinHumanHours) {
       return { decision: "abstain", reason: "within_human_hours" };
     }
