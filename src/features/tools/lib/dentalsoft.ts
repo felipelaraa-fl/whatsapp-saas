@@ -364,6 +364,12 @@ export function todayIn(tz: string, now = new Date()): string {
 /** Última hora de inicio que se ofrece o agenda (la clínica cierra a las 18:00). */
 export const ULTIMA_HORA = "17:00";
 
+/**
+ * Última hora que se agenda si el PACIENTE la pide (nunca se ofrece sola):
+ * el último bloque de 30 min antes del cierre de las 18:00.
+ */
+export const ULTIMA_HORA_PEDIDA = "17:30";
+
 /** Minutos de anticipación mínima para ofrecer una hora de hoy (regla de la clínica). */
 export const MARGEN_HOY_MIN = 90;
 

@@ -14,7 +14,7 @@ import {
   minutesToBlocks,
   parseRut,
   todayIn,
-  ULTIMA_HORA,
+  ULTIMA_HORA_PEDIDA,
   type DentalsoftEnv,
 } from "../lib/dentalsoft";
 import { citaActiva, type DsCitaDia } from "@/features/reminders/lib/reminder-helpers";
@@ -84,11 +84,13 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
   if (args.fecha < todayIn(env.timezone)) {
     return { ok: false, output: null, error: "Esa fecha ya pasó. Consulta disponibilidad de nuevo." };
   }
-  if (args.inicio > ULTIMA_HORA) {
+  // Hasta las 17:00 se ofrece; las 17:30 solo si el paciente la pidió (la
+  // disponibilidad ya la entregó con hora_pedida). Después, nunca.
+  if (args.inicio > ULTIMA_HORA_PEDIDA) {
     return {
       ok: false,
       output: null,
-      error: `La última hora que se agenda es a las ${ULTIMA_HORA} (la clínica cierra a las 18:00). Ofrece una hora hasta las ${ULTIMA_HORA}.`,
+      error: `La última hora que se agenda es a las ${ULTIMA_HORA_PEDIDA} (la clínica cierra a las 18:00). Ofrece la hora libre más cercana.`,
     };
   }
   // Sin RUT: reagendar la cita del recordatorio de este chat.
