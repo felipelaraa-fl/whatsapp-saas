@@ -10,7 +10,10 @@ import {
 } from "./state-machine";
 import { reserveLlmTurn } from "./cost-tracker";
 import { getEnabledTools } from "@/features/tools/services/tool-configs";
-import { shouldAbstainForSchedule } from "./schedule-guard";
+import {
+  shouldAbstainForSchedule,
+  shouldReturnToAgentAfterHours,
+} from "./schedule-guard";
 import type { Tool } from "@/features/tools/core/tool";
 
 function svc() {
@@ -120,6 +123,38 @@ export async function decide(opts: {
   }
 
   return { decision: "respond", reason: "normal", availableTools, reservationId };
+}
+
+/**
+ * After hours, hands a chat the team took over (human_active) back to the
+ * agent once the team has been silent in it for a while (see
+ * schedule-guard). Called by the webhooks before they check ai_enabled, so a
+ * patient who writes at night gets an answer even if the team replied to them
+ * in the afternoon. Returns true when the chat went back to the agent; never
+ * throws (on any error the chat just stays with the team).
+ */
+export async function returnToAgentAfterHours(
+  workspaceId: string,
+  conversationId: string,
+  state: string | null | undefined,
+): Promise<boolean> {
+  if (state !== "human_active") return false;
+  try {
+    if (!(await shouldReturnToAgentAfterHours(workspaceId, conversationId))) {
+      return false;
+    }
+    await applyTransition(conversationId, "ai_active", {
+      trigger: "after_hours",
+      workspaceId,
+    });
+    return true;
+  } catch (err) {
+    console.error(
+      "[decision-engine] after-hours return failed:",
+      err instanceof Error ? err.message : err,
+    );
+    return false;
+  }
 }
 
 export interface TransitionOptions {
