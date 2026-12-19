@@ -15,7 +15,7 @@ import {
 import { enforceModelPolicy } from "./model-policy";
 import type { ToolContext } from "@/features/tools/core/tool";
 import { resolveSystemPrompt } from "./prompt-resolver";
-import { buildSystemPrompt } from "./prompt-builder";
+import { buildSystemPromptSections, joinSystemPrompt } from "./prompt-builder";
 import { getActiveAgent } from "@/features/agents/services/active-agent";
 import { maybeAutoProcess } from "@/features/agents/services/auto-tagging";
 import {
@@ -815,7 +815,7 @@ export async function processNextBatch(): Promise<ProcessBatchResult> {
         : "";
     // Canonical assembly (shared with the test-chat playground) — includes the
     // response style, KB and the strict rules/restrictions guardrails.
-    const fullSystemPrompt = buildSystemPrompt({
+    const promptSections = buildSystemPromptSections({
       nowContext: buildNowContext(structured?.timezone),
       bizContext,
       promptBase,
@@ -830,6 +830,7 @@ export async function processNextBatch(): Promise<ProcessBatchResult> {
         contactName: null,
       },
     });
+    const fullSystemPrompt = joinSystemPrompt(promptSections);
 
     // ── 8e. SEC-06: a degraded budget keeps the prompt, switches the model ──
     const { systemPrompt: finalSystemPrompt, model: costModel } =
@@ -855,7 +856,12 @@ export async function processNextBatch(): Promise<ProcessBatchResult> {
       ));
 
     const reply = await generateWithTools({
-      systemPrompt: finalSystemPrompt,
+      // Unchanged by the cost policy: send it split, so the stable part can
+      // be cached by the provider.
+      systemPrompt:
+        finalSystemPrompt === fullSystemPrompt
+          ? promptSections
+          : finalSystemPrompt,
       model,
       userMessage: mergedText,
       workspaceId: batch.workspace_id,

@@ -51,7 +51,7 @@ mock.module("@/features/inbox/services/openrouter.ts", {
 mock.module("@/features/inbox/services/prompt-resolver.ts", {
   exports: { resolveSystemPrompt: async () => ({ body: "Eres Sofía", guardrails: null }) },
 });
-mock.module("@/features/inbox/services/prompt-builder.ts", { exports: { buildSystemPrompt: () => "SYSTEM" } });
+mock.module("@/features/inbox/services/prompt-builder.ts", { exports: { buildSystemPromptSections: () => "SYSTEM" } });
 mock.module("@/features/inbox/services/kb-service.ts", {
   exports: {
     searchKb: async () => {

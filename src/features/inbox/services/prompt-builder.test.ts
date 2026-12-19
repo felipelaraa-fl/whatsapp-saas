@@ -45,3 +45,26 @@ test("TOOL_HONESTY_NOTE comes after the guardrails block when guardrails are con
     "expected the tool-honesty note to come after the guardrails block, so a workspace rule can't override it",
   );
 });
+
+test("sections: stable part holds the fixed blocks, per-turn data and guardrails go after it", async () => {
+  const { buildSystemPromptSections } = await import("./prompt-builder.ts");
+  const s = buildSystemPromptSections({
+    nowContext: "NOW",
+    bizContext: "BIZ",
+    promptBase: "BASE",
+    summary: "SUM",
+    kbContext: "KB",
+    schedulingRules: "RULES",
+    guardrails: { rules: ["G1"] },
+  });
+  for (const part of ["BIZ", "BASE", "RULES"]) assert.ok(s.stable.includes(part), part);
+  for (const part of ["NOW", "SUM", "KB", "NOW", "REGLAS ESTRICTAS"]) {
+    assert.ok(!s.stable.includes(part), part);
+    assert.ok(s.dynamic.includes(part), part);
+  }
+  assert.ok(s.dynamic.trimEnd().endsWith("puedes o no puedes hacer."), "honesty note stays last");
+  assert.equal(
+    buildSystemPrompt({ nowContext: "NOW", bizContext: "BIZ", promptBase: "BASE" }),
+    `${buildSystemPromptSections({ nowContext: "NOW", bizContext: "BIZ", promptBase: "BASE" }).stable}\n\n${buildSystemPromptSections({ nowContext: "NOW", bizContext: "BIZ", promptBase: "BASE" }).dynamic}`,
+  );
+});
