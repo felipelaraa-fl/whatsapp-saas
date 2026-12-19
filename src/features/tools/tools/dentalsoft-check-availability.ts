@@ -14,6 +14,7 @@ import {
   todayIn,
   horaMinimaHoy,
   ULTIMA_HORA,
+  ULTIMA_HORA_PEDIDA,
 } from "../lib/dentalsoft";
 import { addDays } from "@/features/reminders/lib/reminder-helpers";
 
@@ -28,6 +29,12 @@ const schema = z.object({
     .optional()
     .describe(
       "Hora mínima ese primer día, formato HH:MM 24 h (ej: 15:00 si prefiere la tarde). Opcional.",
+    ),
+  hora_pedida: z
+    .string()
+    .optional()
+    .describe(
+      "Solo si el PACIENTE pidió una hora específica después de las 17:00 (ej: 17:30), formato HH:MM. Permite devolver esa hora si está libre; nunca la uses para ofrecer horas por tu cuenta.",
     ),
   especialidad: z
     .string()
@@ -92,6 +99,14 @@ async function run(args: Args): Promise<ToolResult> {
   if (args.hora_desde && !TIME_RE.test(args.hora_desde)) {
     return { ok: false, output: null, error: "hora_desde debe ser HH:MM (24 h)" };
   }
+  if (args.hora_pedida && !TIME_RE.test(args.hora_pedida)) {
+    return { ok: false, output: null, error: "hora_pedida debe ser HH:MM (24 h)" };
+  }
+  // Una hora después de las 17:00 solo se devuelve si el paciente la pidió.
+  const horaPedida =
+    args.hora_pedida && args.hora_pedida > ULTIMA_HORA && args.hora_pedida <= ULTIMA_HORA_PEDIDA
+      ? args.hora_pedida
+      : null;
 
   // La API responde 400 a fechas pasadas: se parte desde hoy.
   const today = todayIn(env.timezone);
@@ -150,7 +165,7 @@ async function run(args: Args): Promise<ToolResult> {
       for (const s of rows) {
         if (!enGrilla(s.inicio)) continue;
         if (minimaHoy && s.fecha === today && s.inicio.slice(0, 5) < minimaHoy) continue;
-        if (s.inicio.slice(0, 5) > ULTIMA_HORA) continue;
+        if (s.inicio.slice(0, 5) > ULTIMA_HORA && s.inicio.slice(0, 5) !== horaPedida) continue;
         const k = `${s.fecha} ${s.inicio.slice(0, 5)} ${s.id_profesional}`;
         if (seen.has(k)) continue;
         seen.add(k);

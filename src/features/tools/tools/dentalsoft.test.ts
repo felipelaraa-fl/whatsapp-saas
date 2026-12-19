@@ -409,11 +409,11 @@ test("horaMinimaHoy: 1 h 30 de anticipación en hora de Chile", () => {
   assert.equal(horaMinimaHoy("America/Santiago", new Date("2026-12-18T02:00:00Z")), null);
 });
 
-test("agendar después de las 17:00 no llama a la API", async () => {
+test("agendar después de las 17:30 no llama a la API", async () => {
   const calls = install(() => undefined);
-  const r = await dentalsoftBookTool.run({ ...BOOK, inicio: "17:30" }, ctx);
+  const r = await dentalsoftBookTool.run({ ...BOOK, inicio: "18:00" }, ctx);
   assert.equal(r.ok, false);
-  assert.match(r.error ?? "", /17:00/);
+  assert.match(r.error ?? "", /17:30/);
   assert.ok(!calls.some((c) => c.url.includes("/agenda/cita")));
 });
 
@@ -430,6 +430,42 @@ test("disponibilidad: no ofrece horas después de las 17:00", async () => {
   assert.equal(r.ok, true, r.error);
   const out = r.output as { horas_libres: { inicio: string }[] };
   assert.deepEqual(out.horas_libres.map((h) => h.inicio), ["16:30", "17:00"]);
+});
+
+test("disponibilidad: las 17:30 solo aparecen si el paciente las pidió", async () => {
+  install((c) => {
+    if (c.url.includes("/disponibilidad/")) {
+      return json(200, ["17:00", "17:30"].map((h) => ({
+        fecha: FUT, inicio: h, fin: h, id_profesional: 9, nombre_profesional: "Cristina", id_sala: 1,
+      })));
+    }
+    return undefined;
+  });
+  const r = await dentalsoftCheckAvailabilityTool.run(
+    { fecha_desde: FUT, hora_desde: "17:00", hora_pedida: "17:30", cantidad: 3 },
+    ctx,
+  );
+  assert.equal(r.ok, true, r.error);
+  const out = r.output as { horas_libres: { inicio: string }[] };
+  assert.deepEqual(out.horas_libres.map((h) => h.inicio), ["17:00", "17:30"]);
+});
+
+test("disponibilidad: hora_pedida después de las 17:30 no abre más horas", async () => {
+  install((c) => {
+    if (c.url.includes("/disponibilidad/")) {
+      return json(200, ["17:00", "17:30", "18:00"].map((h) => ({
+        fecha: FUT, inicio: h, fin: h, id_profesional: 9, nombre_profesional: "Cristina", id_sala: 1,
+      })));
+    }
+    return undefined;
+  });
+  const r = await dentalsoftCheckAvailabilityTool.run(
+    { fecha_desde: FUT, hora_desde: "17:00", hora_pedida: "18:00", cantidad: 3 },
+    ctx,
+  );
+  assert.equal(r.ok, true, r.error);
+  const out = r.output as { horas_libres: { inicio: string }[] };
+  assert.deepEqual(out.horas_libres.map((h) => h.inicio), ["17:00"]);
 });
 
 test("reagendar sin RUT: usa la ficha del recordatorio, agenda y cancela la anterior", async () => {
