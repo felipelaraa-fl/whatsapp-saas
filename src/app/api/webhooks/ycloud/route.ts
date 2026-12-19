@@ -331,6 +331,19 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     // AI is toggled off â still fetch the media so the human agent sees it.
+    // After hours, a chat the team took over goes back to the agent once the
+    // team has been silent in it (ai_schedule). Never throws.
+    if (!conversation.ai_enabled && conversation.state === "human_active") {
+      const { returnToAgentAfterHours } = await import(
+        "@/features/inbox/services/decision-engine"
+      );
+      if (
+        await returnToAgentAfterHours(workspaceId, conversation.id, conversation.state)
+      ) {
+        conversation.ai_enabled = true;
+      }
+    }
+
     if (!conversation.ai_enabled) {
       if (mediaJob) after(mediaJob);
       return NextResponse.json({ received: true, ai: false });
