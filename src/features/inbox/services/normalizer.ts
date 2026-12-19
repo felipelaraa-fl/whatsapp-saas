@@ -3,6 +3,7 @@ import type { OutboundEcho } from "./kapso-webhook-handler";
 import type { ContactRow, ConversationRow, MessageRow } from "../types/index";
 import type { ConversationState } from "./state-machine";
 import { DEFAULT_COUNTRY_CODE, normalizePhone } from "./phone";
+import { autoReplyPhrases, isBusinessAppAutoReply } from "./auto-reply";
 
 /**
  * The fields every provider's webhook parser produces (YCloud's and Kapso's
@@ -208,6 +209,11 @@ export async function processOutboundEcho(
   const defaultCc =
     ((biRow?.structured as { default_country_code?: string } | null)
       ?.default_country_code as string) ?? DEFAULT_COUNTRY_CODE;
+  // The app's own away/greeting messages are recorded but never hand over.
+  const isAutoReply = isBusinessAppAutoReply(
+    echo.text,
+    autoReplyPhrases(biRow?.structured),
+  );
 
   const phone = normalizePhone(echo.to, defaultCc);
 
@@ -259,7 +265,9 @@ export async function processOutboundEcho(
         status: "sent",
         // `origin` is what lets the 24h guard recognise this as a record of an
         // already-delivered message rather than a new send.
-        meta: { origin: "business_app" },
+        meta: isAutoReply
+          ? { origin: "business_app", auto_reply: true }
+          : { origin: "business_app" },
       },
       { onConflict: "workspace_id,wamid", ignoreDuplicates: true },
     )
@@ -285,8 +293,10 @@ export async function processOutboundEcho(
   // replying over the person. 'human_active' (not 'handoff_pending') is the
   // right target — somebody already answered, so notifying the team to pick it
   // up would be wrong.
+  // An away or greeting message sent by the app itself is not a person
+  // answering, so the agent keeps the conversation.
   let aiDisabled = false;
-  if (conversation.state !== "human_active") {
+  if (!isAutoReply && conversation.state !== "human_active") {
     const { applyTransition } = await import("./decision-engine");
     const { canTransition } = await import("./state-machine");
     if (canTransition(conversation.state, "human_active")) {
