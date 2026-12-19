@@ -291,7 +291,12 @@ mock.module("./kb-service.ts", {
   },
 });
 mock.module("./prompt-resolver.ts", { exports: { resolveSystemPrompt: async () => null } });
-mock.module("./prompt-builder.ts", { exports: { buildSystemPrompt: () => "SYSTEM PROMPT" } });
+mock.module("./prompt-builder.ts", {
+  exports: {
+    buildSystemPromptSections: () => ({ stable: "SYSTEM", dynamic: "PROMPT" }),
+    joinSystemPrompt: (s: { stable: string; dynamic: string }) => `${s.stable} ${s.dynamic}`,
+  },
+});
 mock.module("@/features/agents/services/active-agent.ts", { exports: { getActiveAgent: async () => null } });
 mock.module("@/features/agents/services/auto-tagging.ts", { exports: { maybeAutoProcess: async () => undefined } });
 mock.module("./business-info.ts", {
@@ -299,6 +304,7 @@ mock.module("./business-info.ts", {
     getBusinessInfo: async () => null,
     buildBusinessInfoContext: () => "",
     buildNowContext: () => "",
+    buildSchedulingRulesBlock: () => "",
   },
 });
 const historyArgs: Row[] = [];
@@ -557,7 +563,8 @@ test("a degraded budget keeps the full prompt and only switches the model", asyn
   reset();
   costPolicy = { policy: "degrade", reason: "daily_warn_threshold", fallbackModel: "openai/gpt-4o-mini" };
   await processNextBatch();
-  assert.equal(generateArgs[0].systemPrompt, "SYSTEM PROMPT");
+  // The prompt goes out split (stable / per-turn) so the stable part is cached.
+  assert.deepEqual(generateArgs[0].systemPrompt, { stable: "SYSTEM", dynamic: "PROMPT" });
   assert.equal(generateArgs[0].model, "openai/gpt-4o-mini");
 });
 

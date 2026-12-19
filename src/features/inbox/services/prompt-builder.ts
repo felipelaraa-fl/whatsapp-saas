@@ -36,7 +36,7 @@ export interface BuildSystemPromptParts {
   responseStyle?: ResponseStyle | null;
   guardrails?: PromptGuardrails | null;
   vars?: SystemPromptVars;
-  /** Scheduling-rules block injected between the format note and guardrails. */
+  /** Scheduling-rules block: the end of the stable (cacheable) part. */
   schedulingRules?: string | null;
 }
 
@@ -65,7 +65,7 @@ const MEDIA_CAPABILITY_NOTE =
   "Respóndelo con normalidad. NUNCA digas que no puedes escuchar audios/notas " +
   "de voz ni ver imágenes — sí puedes, ya te llegan convertidos a texto.";
 
-// This must be the LAST thing appended in buildSystemPrompt, after
+// This must be the LAST thing appended in buildSystemPromptSections, after
 // guardrailsBlock — a misconfigured workspace guardrail (e.g. "siempre
 // ofrece enviar confirmación por correo") must never be able to override
 // this safety/trust rule.
@@ -113,7 +113,23 @@ function buildGuardrailsBlock(g: PromptGuardrails | null | undefined): string {
   return lines.join("\n");
 }
 
-export function buildSystemPrompt(parts: BuildSystemPromptParts): string {
+/**
+ * The system prompt split for prompt caching.
+ *
+ * `stable` holds what is identical turn after turn for a workspace (business
+ * info, style, the agent's prompt, fixed notes, scheduling rules), so the
+ * provider can cache it; `dynamic` holds what changes on every turn (the
+ * current time, the conversation summary, the KB hits for this message), plus
+ * the guardrails and the honesty note, which keep their place after the KB.
+ */
+export interface SystemPromptSections {
+  stable: string;
+  dynamic: string;
+}
+
+export function buildSystemPromptSections(
+  parts: BuildSystemPromptParts,
+): SystemPromptSections {
   const summaryBlock =
     parts.summary && parts.summary.trim()
       ? `## Resumen de la conversación\n${parts.summary.trim()}`
@@ -127,19 +143,35 @@ export function buildSystemPrompt(parts: BuildSystemPromptParts): string {
   const base = substituteVars(parts.promptBase, parts.vars);
   const guardrailsBlock = buildGuardrailsBlock(parts.guardrails);
 
-  return [
-    parts.nowContext,
-    summaryBlock,
+  const stable = [
     parts.bizContext,
-    parts.kbContext ?? "",
     styleBlock,
     base,
     WHATSAPP_FORMAT_NOTE,
     MEDIA_CAPABILITY_NOTE,
     parts.schedulingRules ?? "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const dynamic = [
+    parts.nowContext,
+    summaryBlock,
+    parts.kbContext ?? "",
     guardrailsBlock,
     TOOL_HONESTY_NOTE,
   ]
     .filter(Boolean)
     .join("\n\n");
+
+  return { stable, dynamic };
+}
+
+/** The whole system prompt as one string: the stable part, then the dynamic one. */
+export function joinSystemPrompt(sections: SystemPromptSections): string {
+  return [sections.stable, sections.dynamic].filter(Boolean).join("\n\n");
+}
+
+export function buildSystemPrompt(parts: BuildSystemPromptParts): string {
+  return joinSystemPrompt(buildSystemPromptSections(parts));
 }

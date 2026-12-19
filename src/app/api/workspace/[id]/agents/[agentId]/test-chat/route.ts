@@ -8,7 +8,7 @@ import {
 } from "@/features/inbox/services/openrouter";
 import { resolveSystemPrompt } from "@/features/inbox/services/prompt-resolver";
 import {
-  buildSystemPrompt,
+  buildSystemPromptSections,
   type PromptGuardrails,
 } from "@/features/inbox/services/prompt-builder";
 import {
@@ -190,7 +190,7 @@ export async function POST(
     .join("\n\n");
 
   const agentConfig = (agent.config ?? {}) as AgentConfig;
-  const systemPrompt = buildSystemPrompt({
+  const systemPrompt = buildSystemPromptSections({
     nowContext: buildNowContext(timeZone),
     bizContext,
     promptBase: promptBody,

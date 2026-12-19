@@ -49,6 +49,38 @@ const LLM_TOOL_TURN_TIMEOUT_MS = 120_000;
 import { registry } from "@/features/tools/index";
 import { getActiveAgent } from "@/features/agents/services/active-agent";
 import { decryptCredentials } from "@/shared/lib/integration-secrets";
+import type { SystemPromptSections } from "./prompt-builder";
+import { withAnthropicPromptCache } from "./prompt-cache";
+
+/**
+ * A system prompt as one string, or split into a stable part (cached by the
+ * provider when it supports it) and a part that changes every turn.
+ */
+export type SystemPromptInput = string | SystemPromptSections;
+
+function systemMessages(
+  input: SystemPromptInput,
+): Array<{ role: "system"; content: string }> {
+  if (typeof input === "string") return [{ role: "system", content: input }];
+  return [input.stable, input.dynamic]
+    .filter((text) => text.length > 0)
+    .map((content) => ({ role: "system" as const, content }));
+}
+
+function createOpenRouter(apiKey: string) {
+  return createOpenAI({
+    baseURL: "https://openrouter.ai/api/v1",
+    apiKey,
+    headers: {
+      "HTTP-Referer":
+        process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000",
+      "X-Title": "Agente WhatsApp",
+    },
+    // Claude models: mark the stable prompt and the running conversation for
+    // prompt caching, so repeated input is billed at a fraction of the price.
+    fetch: withAnthropicPromptCache(globalThis.fetch),
+  });
+}
 
 // ──────────────────────────────────────────────────────────────────────────────
 // getWorkspaceModel
@@ -171,15 +203,9 @@ export async function generateReply(
     process.env.OPENROUTER_DEFAULT_MODEL ??
     "openai/gpt-4o-mini";
 
-  const openrouter = createOpenAI({
-    baseURL: "https://openrouter.ai/api/v1",
-    apiKey: await getOpenRouterApiKey(params.workspaceId),
-    headers: {
-      "HTTP-Referer":
-        process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000",
-      "X-Title": "Agente WhatsApp",
-    },
-  });
+  const openrouter = createOpenRouter(
+    await getOpenRouterApiKey(params.workspaceId),
+  );
 
   const result = await generateText({
     model: openrouter.chat(modelId),
@@ -214,7 +240,7 @@ export interface ChatTurn {
 
 export async function generateChatReply(params: {
   model?: string;
-  systemPrompt: string;
+  systemPrompt: SystemPromptInput;
   messages: ChatTurn[];
   maxOutputTokens?: number;
   /** Resolves the per-workspace OpenRouter key; falls back to env when omitted. */
@@ -228,15 +254,9 @@ export async function generateChatReply(params: {
     process.env.OPENROUTER_DEFAULT_MODEL ??
     "openai/gpt-4o-mini";
 
-  const openrouter = createOpenAI({
-    baseURL: "https://openrouter.ai/api/v1",
-    apiKey: await getOpenRouterApiKey(params.workspaceId),
-    headers: {
-      "HTTP-Referer":
-        process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000",
-      "X-Title": "Agente WhatsApp",
-    },
-  });
+  const openrouter = createOpenRouter(
+    await getOpenRouterApiKey(params.workspaceId),
+  );
 
   // Bridge Forge tools → AI SDK ToolSet (same shape as generateWithTools).
   const aiTools: ToolSet = {};
@@ -257,7 +277,7 @@ export async function generateChatReply(params: {
     generateText({
       model: openrouter.chat(modelId),
       messages: [
-        { role: "system", content: params.systemPrompt },
+        ...systemMessages(params.systemPrompt),
         ...params.messages,
       ],
       tools: hasTools ? aiTools : undefined,
@@ -284,7 +304,7 @@ export async function generateChatReply(params: {
 
 export interface GenerateWithToolsParams {
   model?: string;
-  systemPrompt: string;
+  systemPrompt: SystemPromptInput;
   userMessage: string;
   workspaceId: string;
   availableTools?: ForgeTool[];
@@ -327,15 +347,9 @@ export async function generateWithTools(
     process.env.OPENROUTER_DEFAULT_MODEL ??
     "openai/gpt-4o-mini";
 
-  const openrouter = createOpenAI({
-    baseURL: "https://openrouter.ai/api/v1",
-    apiKey: await getOpenRouterApiKey(params.workspaceId),
-    headers: {
-      "HTTP-Referer":
-        process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000",
-      "X-Title": "Agente WhatsApp",
-    },
-  });
+  const openrouter = createOpenRouter(
+    await getOpenRouterApiKey(params.workspaceId),
+  );
 
   // Build AI SDK v6 ToolSet from available Forge tools.
   // Each entry uses inputSchema (zodSchema wrapper) + execute — the correct v6 shape.
@@ -384,7 +398,7 @@ export async function generateWithTools(
     result = await generateText({
       model: openrouter.chat(modelId),
       messages: [
-        { role: "system", content: params.systemPrompt },
+        ...systemMessages(params.systemPrompt),
         ...(params.history ?? []),
         { role: "user", content: params.userMessage },
       ],
@@ -404,6 +418,16 @@ export async function generateWithTools(
   // On the last step the SDK may finish without noticing the abort: a reply
   // written as if the unrecorded tool had run must not go out.
   if (startFailure) throw startFailure;
+
+  // How much of the input came from the prompt cache (Claude only), so the
+  // savings can be checked in the logs.
+  console.info("[openrouter] turn usage", {
+    model: modelId,
+    steps: result.steps?.length ?? 1,
+    inputTokens: result.totalUsage?.inputTokens ?? 0,
+    cacheReadTokens: result.totalUsage?.inputTokenDetails?.cacheReadTokens ?? 0,
+    outputTokens: result.totalUsage?.outputTokens ?? 0,
+  });
 
   // totalUsage, not usage: a tool turn runs up to 5 steps, and usage only
   // reports the last one — the budget would see a fraction of the real spend.
