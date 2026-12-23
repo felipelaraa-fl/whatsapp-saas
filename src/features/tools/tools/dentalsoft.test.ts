@@ -3,7 +3,7 @@ import { beforeEach, test } from "node:test";
 import { dentalsoftCheckAvailabilityTool } from "./dentalsoft-check-availability.ts";
 import { dentalsoftBookTool } from "./dentalsoft-book.ts";
 import { dentalsoftManageTool } from "./dentalsoft-manage.ts";
-import { horaMinimaHoy, parseRut, resetDentalsoftCache } from "../lib/dentalsoft.ts";
+import { celularCandidatos, horaMinimaHoy, parseRut, resetDentalsoftCache } from "../lib/dentalsoft.ts";
 import type { ToolContext } from "../core/tool";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = "https://fake.supabase.co";
@@ -258,7 +258,7 @@ test("agendar paciente nuevo: crea ficha con el celular del chat y luego la cita
   assert.equal(r.ok, true, r.error);
   const nuevo = JSON.parse(calls.find((c) => c.url === `${API}/paciente/nuevo`)!.body!);
   assert.equal(nuevo.cedula, "12345678-5");
-  assert.equal(nuevo.celular, "+56911112222");
+  assert.equal(nuevo.celular, "911112222"); // solo dígitos, sin +56
   const cita = JSON.parse(calls.find((c) => c.url === `${API}/agenda/cita`)!.body!);
   assert.equal(cita.paciente, 77);
 });
@@ -502,4 +502,29 @@ test("agendar sin RUT y sin recordatorio pide el RUT y no agenda", async () => {
   assert.equal(r.ok, false);
   assert.match(r.error ?? "", /RUT/);
   assert.ok(!calls.some((c) => c.method === "POST" && c.url.includes("/agenda/cita")));
+});
+
+test("celularCandidatos normaliza cualquier formato a solo dígitos", () => {
+  assert.deepEqual(celularCandidatos("+56 9 8547 5837"), ["985475837", "85475837", "56985475837"]);
+  assert.deepEqual(celularCandidatos("985475837"), ["985475837", "85475837", "56985475837"]);
+  assert.deepEqual(celularCandidatos("85475837"), ["985475837", "85475837", "56985475837"]);
+  assert.deepEqual(celularCandidatos("56985475837"), ["985475837", "85475837", "56985475837"]);
+  assert.deepEqual(celularCandidatos(""), []);
+});
+
+test("agendar paciente nuevo: si Dentalsoft rechaza el formato, prueba el siguiente sin molestar al paciente", async () => {
+  let intentos = 0;
+  const calls = install((c) => {
+    if (c.url.startsWith(`${API}/paciente/datos`)) return json(404, { mensaje: "no existe" });
+    if (c.url === `${API}/paciente/nuevo`) {
+      intentos++;
+      return intentos === 1 ? json(400, { mensaje: "celular inválido" }) : json(200, { mensaje: "ok", paciente: 78 });
+    }
+    if (c.url === `${API}/agenda/cita`) return json(200, { mensaje: "ok", id_cita: 903 });
+    return undefined;
+  });
+  const r = await dentalsoftBookTool.run({ ...BOOK, email: "ana@example.com" }, ctx);
+  assert.equal(r.ok, true, r.error);
+  const bodies = calls.filter((c) => c.url === `${API}/paciente/nuevo`).map((c) => JSON.parse(c.body!).celular);
+  assert.deepEqual(bodies, ["911112222", "11112222"]);
 });

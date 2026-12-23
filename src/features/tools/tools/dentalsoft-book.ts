@@ -8,6 +8,8 @@ import {
   dsRequest,
   failMessage,
   debugOf,
+  celularCandidatos,
+  DentalsoftError,
   findPacienteByRut,
   getDentalsoftEnv,
   getSucursalId,
@@ -45,6 +47,12 @@ const schema = z.object({
     .string()
     .optional()
     .describe("Email del paciente. Obligatorio solo si es paciente nuevo en la clínica."),
+  celular: z
+    .string()
+    .optional()
+    .describe(
+      "OPCIONAL. Solo si el paciente pidió usar OTRO número distinto al de este chat. En cualquier formato (+56 9 1234 5678, 912345678...): la herramienta lo normaliza sola. NUNCA le pidas al paciente el celular ni que lo reformatee: por defecto se usa el número de este WhatsApp.",
+    ),
   motivo: z
     .string()
     .max(200)
@@ -138,28 +146,39 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
           error: "Es paciente nuevo: falta su email para crear la ficha. Pídeselo y vuelve a llamar a esta herramienta.",
         };
       }
-      const celular = await contactPhone(ctx);
-      if (!celular) {
-        return { ok: false, output: null, error: "Falta el teléfono del contacto para crear la ficha" };
+      const candidatos = celularCandidatos(args.celular?.trim() || (await contactPhone(ctx)) || "");
+      if (candidatos.length === 0) {
+        return {
+          ok: false,
+          output: null,
+          error: "No tengo el celular del paciente para crear la ficha (este chat no lo trae). Pídeselo UNA sola vez, en el formato que él quiera: se normaliza solo.",
+        };
       }
-      const created = await dsRequest<{ mensaje?: string; paciente?: number }>(
-        env,
-        "POST",
-        "/paciente/nuevo",
-        {
-          body: {
-            cedula: rut.dashed,
-            tipo_cedula_texto: "RUT",
-            nombre: args.nombre!.trim(),
-            apellido_paterno: args.apellido_paterno!.trim(),
-            ...(args.apellido_materno?.trim()
-              ? { apellido_materno: args.apellido_materno.trim() }
-              : {}),
-            email,
-            celular,
-          },
-        },
-      );
+      // Dentalsoft rechaza con 400 el formato que no le gusta: se prueban las
+      // variantes en orden, sin molestar al paciente.
+      let created: { mensaje?: string; paciente?: number } | undefined;
+      let ultimoError: unknown = null;
+      for (const celular of candidatos) {
+        try {
+          created = await dsRequest<{ mensaje?: string; paciente?: number }>(env, "POST", "/paciente/nuevo", {
+            body: {
+              cedula: rut.dashed,
+              tipo_cedula_texto: "RUT",
+              nombre: args.nombre!.trim(),
+              apellido_paterno: args.apellido_paterno!.trim(),
+              ...(args.apellido_materno?.trim() ? { apellido_materno: args.apellido_materno.trim() } : {}),
+              email,
+              celular,
+            },
+          });
+          ultimoError = null;
+          break;
+        } catch (err) {
+          ultimoError = err;
+          if (!(err instanceof DentalsoftError) || err.status !== 400) throw err;
+        }
+      }
+      if (ultimoError) throw ultimoError;
       if (typeof created?.paciente !== "number") {
         return { ok: false, output: null, error: failMessage("crear la ficha", null) };
       }
