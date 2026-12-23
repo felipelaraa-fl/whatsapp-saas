@@ -420,6 +420,23 @@ export function parseRut(
   return { body, dv, dashed: `${body}-${dv}`, compact: `${body}${dv}` };
 }
 
+/**
+ * Formatos de celular que se prueban al crear una ficha, del más probable al
+ * menos. Dentalsoft rechaza el "+" y los espacios ("solo dígitos"), así que se
+ * normaliza aquí y nunca se le pide al paciente que reformatee su número:
+ * 9XXXXXXXX (9 dígitos), XXXXXXXX (sin el 9 inicial) y 569XXXXXXXX.
+ * Un número que no es móvil chileno se envía solo con dígitos, tal cual.
+ */
+export function celularCandidatos(raw: string): string[] {
+  let digits = raw.replace(/\D/g, "");
+  if (!digits) return [];
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.startsWith("56") && digits.length > 9) digits = digits.slice(2);
+  if (digits.length === 8) digits = `9${digits}`;
+  if (!/^9\d{8}$/.test(digits)) return [digits];
+  return [digits, digits.slice(1), `56${digits}`];
+}
+
 export interface DsPaciente {
   id: number;
   cedula: string;
@@ -457,7 +474,7 @@ export async function findPacienteByRut(
 export function failMessage(action: string, err: unknown): string {
   if (err instanceof DentalsoftError) {
     if (err.status === 400) {
-      return `Dentalsoft rechazó la solicitud al ${action}: ${err.detail}. No inventes otra hora: vuelve a consultar disponibilidad o pasa la conversación a una persona.`;
+      return `Dentalsoft rechazó la solicitud al ${action}: ${err.detail}. No inventes la causa ni otra hora, y no le pidas al paciente que reformatee ningún dato (el celular lo normalizamos nosotros): vuelve a consultar disponibilidad o pasa la conversación a una persona.`;
     }
     return `Dentalsoft respondió con un error (${err.status}) al ${action}. Dile al paciente que una persona del equipo lo revisará y pasa la conversación a una persona.`;
   }
