@@ -520,6 +520,13 @@ interface WriteRun {
   ok: true | null;
 }
 
+const TRANSFER_TOOL = "transferir_al_equipo";
+
+/** This batch's turn already moved the chat to the team with the transfer tool. */
+function transferredByTool(meta: Record<string, unknown>): boolean {
+  return writeRunsOf(meta).some((w) => w.name === TRANSFER_TOOL);
+}
+
 function writeRunsOf(meta: Record<string, unknown>): WriteRun[] {
   return Array.isArray(meta.write_tools_ran)
     ? (meta.write_tools_ran as WriteRun[])
@@ -936,6 +943,12 @@ export async function processNextBatch(): Promise<ProcessBatchResult> {
     // With no write done, regenerating is harmless: throw into the retry path.
     // After a write that went through or may have (a booking, a CRM write),
     // regenerating would run it again, so a person takes over instead.
+    if (!reply.text.trim() && transferredByTool(batch.meta)) {
+      // The transfer went through but the model wrote no goodbye: the contact
+      // must not be left without an answer.
+      reply.text =
+        "Listo 😊 El equipo coordinará y se comunicará contigo para acordar una hora.";
+    }
     if (!reply.text.trim()) {
       if (writeRuns.length === 0) {
         throw new Error(EMPTY_REPLY_ERROR);
@@ -1136,7 +1149,12 @@ async function deliverReply(
       batchId: batch.id,
       error: liveErr?.message,
     });
-  } else if (liveConv.state !== "ai_active") {
+  } else if (
+    liveConv.state !== "ai_active" &&
+    !(liveConv.state === "handoff_pending" && transferredByTool(batch.meta))
+  ) {
+    // (A turn that transferred the chat itself with transferir_al_equipo
+    // leaves it in handoff_pending on purpose: the reply tells the contact.)
     console.info("[buffer] not sending: the conversation left ai_active", {
       batchId: batch.id,
       state: liveConv.state,
