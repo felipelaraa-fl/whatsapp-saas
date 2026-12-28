@@ -68,3 +68,41 @@ test("teamIsIdle: no team message, or an old one, hands the chat back", () => {
   assert.equal(teamIsIdle("2026-12-21T21:45:00Z", 30, now), false);
   assert.equal(teamIsIdle("not a date", 30, now), true);
 });
+
+// ── team wait (patient unanswered in office hours) ────────────────────────
+
+import {
+  minutesLeftInBlock,
+  teamWaitMinutes,
+  waitDeadline,
+} from "./schedule-guard";
+
+test("minutesLeftInBlock: minutes to the end of the block, null outside", () => {
+  // Thu 24-dic 17:48 Santiago → 12 min to 18:00
+  assert.equal(minutesLeftInBlock(OFFICE, TZ, new Date("2026-12-24T20:48:00Z")), 12);
+  // Thu 24-dic 18:00 Santiago
+  assert.equal(minutesLeftInBlock(OFFICE, TZ, new Date("2026-12-24T21:00:00Z")), null);
+  // Fri 25-dic is a holiday
+  assert.equal(minutesLeftInBlock(OFFICE, TZ, new Date("2026-12-25T14:00:00Z")), null);
+});
+
+test("teamWaitMinutes: 60 by default, 0 turns it off", () => {
+  assert.equal(teamWaitMinutes({}), 60);
+  assert.equal(teamWaitMinutes({ team_wait_minutes: 45 }), 45);
+  assert.equal(teamWaitMinutes({ team_wait_minutes: 0 }), 0);
+  assert.equal(teamWaitMinutes({ team_wait_minutes: -5 }), 60);
+});
+
+test("waitDeadline: the wait runs out one hour after the message, or at block end", () => {
+  const now = new Date("2026-12-24T14:10:00Z"); // 11:10 Santiago, block ends 13:30
+  assert.equal(
+    waitDeadline("2026-12-24T14:00:00Z", 60, 140, now).toISOString(),
+    "2026-12-24T15:00:00.000Z",
+  );
+  // Block ends first (17:48 message, 12 min left): answer at 18:00
+  const late = new Date("2026-12-24T20:50:00Z");
+  assert.equal(
+    waitDeadline("2026-12-24T20:48:00Z", 60, 10, late).toISOString(),
+    "2026-12-24T21:00:00.000Z",
+  );
+});

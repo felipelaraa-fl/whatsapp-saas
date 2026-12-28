@@ -11,7 +11,7 @@ import {
 import { reserveLlmTurn } from "./cost-tracker";
 import { getEnabledTools } from "@/features/tools/services/tool-configs";
 import {
-  shouldAbstainForSchedule,
+  evaluateSchedule,
   shouldReturnToAgentAfterHours,
 } from "./schedule-guard";
 import type { Tool } from "@/features/tools/core/tool";
@@ -30,6 +30,11 @@ export interface DecisionResult {
   reason: string;
   availableTools?: Tool[];
   reservationId?: string;
+  /**
+   * Set with abstain/within_human_hours: when to look at the chat again (the
+   * patient's wait for the team runs out).
+   */
+  retryAt?: Date;
 }
 
 /**
@@ -38,7 +43,8 @@ export interface DecisionResult {
  * Flow:
  *   1. Load conversation state from DB
  *   2. If state !== 'ai_active' → abstain
- *   2b. If within human business hours (ai_schedule) → abstain
+ *   2b. If within human business hours (ai_schedule) → abstain, unless the
+ *       patient has waited team_wait_minutes without an answer
  *   3. detectsHandoffTrigger → if true, transition to handoff_pending and log
  *   4. load the enabled tools
  *   5. reserveLlmTurn (last: nothing may throw after it) → if exceeded,
@@ -79,12 +85,13 @@ export async function decide(opts: {
 
   // 2b. Check if we're within human business hours (agent schedule)
   try {
-    const withinHumanHours = await shouldAbstainForSchedule(
-      workspaceId,
-      contactId,
-    );
-    if (withinHumanHours) {
-      return { decision: "abstain", reason: "within_human_hours" };
+    const verdict = await evaluateSchedule(workspaceId, contactId, conversationId);
+    if (verdict.abstain) {
+      return {
+        decision: "abstain",
+        reason: "within_human_hours",
+        retryAt: verdict.retryAt,
+      };
     }
   } catch (err) {
     // Non-fatal: if schedule check fails, let the agent respond anyway

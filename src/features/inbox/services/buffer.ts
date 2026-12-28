@@ -665,6 +665,17 @@ export async function processNextBatch(): Promise<ProcessBatchResult> {
 
     if (decision !== "respond") {
       console.info("[buffer] not responding:", decision, reason);
+      // In office hours the team gets team_wait_minutes to answer: the batch
+      // goes back to the queue until then instead of closing, and the turn
+      // runs again when the wait is over (decide() then answers, or abstains
+      // for good if the team replied meanwhile).
+      if (
+        reason === "within_human_hours" &&
+        decisionResult.retryAt &&
+        (await deferBatch(batch, decisionResult.retryAt, supabase))
+      ) {
+        return done();
+      }
       await markBatchProcessed(batch, mergedText, supabase);
       return done();
     }
@@ -1434,6 +1445,34 @@ async function markBatchProcessed(
   }
   console.error("[buffer] markBatchProcessed error:", lastError);
   throw new Error(`[buffer] could not close batch ${batch.id}: ${lastError?.message}`);
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// deferBatch (private)
+// Puts a claimed batch back in the queue to run again at `retryAt`. New
+// messages of the chat join it (and bring flush_at forward); the next run
+// moves it back out. Returns false when it couldn't (the caller closes it).
+// ──────────────────────────────────────────────────────────────────────────────
+async function deferBatch(
+  batch: MessageBatch,
+  retryAt: Date,
+  supabase: ReturnType<typeof svc>,
+): Promise<boolean> {
+  const { error } = await supabase
+    .from("message_batches")
+    .update({
+      status: "buffering",
+      flush_at: retryAt.toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", batch.id)
+    .eq("workspace_id", batch.workspace_id)
+    .eq("status", "processing");
+  if (error) {
+    console.error("[buffer] deferBatch error:", error);
+    return false;
+  }
+  return true;
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
