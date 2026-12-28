@@ -185,7 +185,9 @@ export interface ProcessEchoResult {
 
 /**
  * Records a message the business sent from the WhatsApp Business App
- * (coexistence) and hands the conversation over to the human.
+ * (coexistence) and hands the conversation over to the human. If the number has
+ * no chat yet, the chat is created already with the human (contact not opted
+ * in), so the patient's reply doesn't open a new chat with the agent on.
  *
  * Turning `ai_enabled` off is the point: someone picked up the phone and
  * answered, so the agent must stop replying over them. It is the same handoff
@@ -217,8 +219,8 @@ export async function processOutboundEcho(
 
   const phone = normalizePhone(echo.to, defaultCc);
 
-  // Look up rather than upsert: an echo is not opt-in evidence, and a business
-  // messaging someone first must not silently mark them as having consented.
+  // Look up first: an echo is not opt-in evidence, so an existing contact is
+  // never touched and a new one is created WITHOUT opt-in (see below).
   const { data: contactRow } = await supabase
     .from("contacts")
     .select("id")
@@ -226,24 +228,74 @@ export async function processOutboundEcho(
     .eq("phone", phone)
     .maybeSingle();
 
-  if (!contactRow) {
-    // The human started a brand-new thread from their phone. We have no contact
-    // and no consent record, so we don't invent either.
-    return { conversationId: null, inserted: false, aiDisabled: false };
+  let contactId = (contactRow as { id: string } | null)?.id ?? null;
+  let createdByEcho = false;
+
+  if (!contactId) {
+    // An away/greeting message goes to someone who wrote first, so it never
+    // starts a thread of its own.
+    if (isAutoReply) {
+      return { conversationId: null, inserted: false, aiDisabled: false };
+    }
+    // A person started a brand-new thread from the phone. Create the contact
+    // (not opted in: a business messaging someone first is no consent) so the
+    // thread exists and can be handed to the human BEFORE the patient replies.
+    // Without it, the reply would open a fresh chat with the agent on.
+    await supabase.from("contacts").upsert(
+      {
+        workspace_id: workspaceId,
+        phone,
+        source: "business_app_outbound",
+        opt_in: false,
+      },
+      { onConflict: "workspace_id,phone", ignoreDuplicates: true },
+    );
+    // Re-read: with ignoreDuplicates a race with an inbound returns no row.
+    const { data: created } = await supabase
+      .from("contacts")
+      .select("id")
+      .eq("workspace_id", workspaceId)
+      .eq("phone", phone)
+      .maybeSingle();
+    contactId = (created as { id: string } | null)?.id ?? null;
+    if (!contactId) {
+      return { conversationId: null, inserted: false, aiDisabled: false };
+    }
+    createdByEcho = true;
   }
 
-  const contactId = (contactRow as { id: string }).id;
+  const readConversation = () =>
+    supabase
+      .from("conversations")
+      .select("id, state, ai_enabled")
+      .eq("workspace_id", workspaceId)
+      .eq("contact_id", contactId)
+      .eq("channel", "whatsapp")
+      .maybeSingle();
 
-  const { data: convRow } = await supabase
-    .from("conversations")
-    .select("id, state, ai_enabled")
-    .eq("workspace_id", workspaceId)
-    .eq("contact_id", contactId)
-    .eq("channel", "whatsapp")
-    .maybeSingle();
+  let { data: convRow } = await readConversation();
 
   if (!convRow) {
-    return { conversationId: null, inserted: false, aiDisabled: false };
+    if (isAutoReply) {
+      return { conversationId: null, inserted: false, aiDisabled: false };
+    }
+    // Born with the human: the agent stays out until someone gives it back.
+    await supabase.from("conversations").upsert(
+      {
+        workspace_id: workspaceId,
+        contact_id: contactId,
+        channel: "whatsapp",
+        state: "human_active",
+        ai_enabled: false,
+        last_message_at: echo.createTime,
+      },
+      { onConflict: "workspace_id,contact_id,channel", ignoreDuplicates: true },
+    );
+    ({ data: convRow } = await readConversation());
+    if (!convRow) {
+      return { conversationId: null, inserted: false, aiDisabled: false };
+    }
+    createdByEcho = true;
   }
 
   const conversation = convRow as {
@@ -295,7 +347,8 @@ export async function processOutboundEcho(
   // up would be wrong.
   // An away or greeting message sent by the app itself is not a person
   // answering, so the agent keeps the conversation.
-  let aiDisabled = false;
+  // A conversation created by this echo already starts as human_active.
+  let aiDisabled = createdByEcho && conversation.state === "human_active";
   if (!isAutoReply && conversation.state !== "human_active") {
     const { applyTransition } = await import("./decision-engine");
     const { canTransition } = await import("./state-machine");
