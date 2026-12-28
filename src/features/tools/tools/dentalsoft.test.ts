@@ -3,7 +3,7 @@ import { beforeEach, test } from "node:test";
 import { dentalsoftCheckAvailabilityTool } from "./dentalsoft-check-availability.ts";
 import { dentalsoftBookTool } from "./dentalsoft-book.ts";
 import { dentalsoftManageTool } from "./dentalsoft-manage.ts";
-import { celularCandidatos, horaMinimaHoy, parseRut, resetDentalsoftCache } from "../lib/dentalsoft.ts";
+import { celularCandidatos, fueraDeHorarioAtencion, horaMinimaHoy, parseRut, resetDentalsoftCache } from "../lib/dentalsoft.ts";
 import type { ToolContext } from "../core/tool";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = "https://fake.supabase.co";
@@ -527,4 +527,38 @@ test("agendar paciente nuevo: si Dentalsoft rechaza el formato, prueba el siguie
   assert.equal(r.ok, true, r.error);
   const bodies = calls.filter((c) => c.url === `${API}/paciente/nuevo`).map((c) => JSON.parse(c.body!).celular);
   assert.deepEqual(bodies, ["911112222", "11112222"]);
+});
+
+test("fueraDeHorarioAtencion: almuerzo 13:30–15:00 y antes de las 10:00", () => {
+  assert.equal(fueraDeHorarioAtencion("09:30"), true);
+  assert.equal(fueraDeHorarioAtencion("10:00"), false);
+  assert.equal(fueraDeHorarioAtencion("13:00"), false); // termina 13:30
+  assert.equal(fueraDeHorarioAtencion("13:00", 60), true); // invade el almuerzo
+  assert.equal(fueraDeHorarioAtencion("13:30"), true);
+  assert.equal(fueraDeHorarioAtencion("14:30"), true);
+  assert.equal(fueraDeHorarioAtencion("15:00"), false);
+  assert.equal(fueraDeHorarioAtencion("17:30"), false);
+});
+
+test("disponibilidad: no ofrece horas de almuerzo aunque la API las muestre libres", async () => {
+  install((c) => {
+    if (c.url.includes("/disponibilidad/")) {
+      return json(200, ["13:00", "13:30", "14:00", "14:30", "15:00"].map((h) => ({
+        fecha: FUT, inicio: h, fin: h, id_profesional: 9, nombre_profesional: "Cristina", id_sala: 1,
+      })));
+    }
+    return undefined;
+  });
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT, cantidad: 5 }, ctx);
+  assert.equal(r.ok, true, r.error);
+  const horas = (r.output as { horas_libres: { inicio: string }[] }).horas_libres.map((h) => h.inicio.slice(0, 5));
+  assert.deepEqual(horas, ["13:00", "15:00"]);
+});
+
+test("agendar a las 13:30 (almuerzo) no llama a la API", async () => {
+  const calls = install(() => undefined);
+  const r = await dentalsoftBookTool.run({ ...BOOK, inicio: "13:30" }, ctx);
+  assert.equal(r.ok, false);
+  assert.match(r.error ?? "", /horario de atención/);
+  assert.ok(!calls.some((c) => c.url.includes("/agenda/cita")));
 });
