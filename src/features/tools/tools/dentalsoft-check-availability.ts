@@ -16,6 +16,7 @@ import {
   ULTIMA_HORA,
   ULTIMA_HORA_PEDIDA,
   fueraDeHorarioAtencion,
+  salaExcluida,
 } from "../lib/dentalsoft";
 import { addDays } from "@/features/reminders/lib/reminder-helpers";
 
@@ -164,6 +165,7 @@ async function run(args: Args): Promise<ToolResult> {
       const rows = Array.isArray(page) ? page : [];
       raw += rows.length;
       for (const s of rows) {
+        if (salaExcluida(s.nombre_sala)) continue; // agenda antigua de Dentalink
         if (!enGrilla(s.inicio)) continue;
         if (fueraDeHorarioAtencion(s.inicio.slice(0, 5), minutos)) continue; // almuerzo / antes de abrir
         if (minimaHoy && s.fecha === today && s.inicio.slice(0, 5) < minimaHoy) continue;

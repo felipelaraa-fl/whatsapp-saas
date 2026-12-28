@@ -18,6 +18,8 @@ import {
   todayIn,
   ULTIMA_HORA_PEDIDA,
   fueraDeHorarioAtencion,
+  nombreDeSala,
+  salaExcluida,
   type DentalsoftEnv,
 } from "../lib/dentalsoft";
 import { citaActiva, type DsCitaDia } from "@/features/reminders/lib/reminder-helpers";
@@ -140,6 +142,14 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
     };
   }
 
+  // Solo se agenda en el Box: la sala antigua de Dentalink no se usa.
+  if (salaExcluida(await nombreDeSala(env, args.id_sala))) {
+    return {
+      ok: false,
+      output: null,
+      error: "Esa hora es de una agenda que no se usa para agendar. Consulta disponibilidad de nuevo y ofrece otra hora.",
+    };
+  }
   try {
     let nuevo = false;
     if (!paciente && rut) paciente = await findPacienteByRut(env, rut);
