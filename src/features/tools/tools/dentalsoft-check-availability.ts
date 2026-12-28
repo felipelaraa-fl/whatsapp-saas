@@ -15,6 +15,7 @@ import {
   horaMinimaHoy,
   ULTIMA_HORA,
   ULTIMA_HORA_PEDIDA,
+  fueraDeHorarioAtencion,
 } from "../lib/dentalsoft";
 import { addDays } from "@/features/reminders/lib/reminder-helpers";
 
@@ -164,6 +165,7 @@ async function run(args: Args): Promise<ToolResult> {
       raw += rows.length;
       for (const s of rows) {
         if (!enGrilla(s.inicio)) continue;
+        if (fueraDeHorarioAtencion(s.inicio.slice(0, 5), minutos)) continue; // almuerzo / antes de abrir
         if (minimaHoy && s.fecha === today && s.inicio.slice(0, 5) < minimaHoy) continue;
         if (s.inicio.slice(0, 5) > ULTIMA_HORA && s.inicio.slice(0, 5) !== horaPedida) continue;
         const k = `${s.fecha} ${s.inicio.slice(0, 5)} ${s.id_profesional}`;
