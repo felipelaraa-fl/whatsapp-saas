@@ -3,7 +3,7 @@ import { beforeEach, test } from "node:test";
 import { dentalsoftCheckAvailabilityTool } from "./dentalsoft-check-availability.ts";
 import { dentalsoftBookTool } from "./dentalsoft-book.ts";
 import { dentalsoftManageTool } from "./dentalsoft-manage.ts";
-import { celularCandidatos, fueraDeHorarioAtencion, horaMinimaHoy, parseRut, resetDentalsoftCache } from "../lib/dentalsoft.ts";
+import { celularCandidatos, fueraDeHorarioAtencion, salaExcluida, horaMinimaHoy, parseRut, resetDentalsoftCache } from "../lib/dentalsoft.ts";
 import type { ToolContext } from "../core/tool";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = "https://fake.supabase.co";
@@ -560,5 +560,42 @@ test("agendar a las 13:30 (almuerzo) no llama a la API", async () => {
   const r = await dentalsoftBookTool.run({ ...BOOK, inicio: "13:30" }, ctx);
   assert.equal(r.ok, false);
   assert.match(r.error ?? "", /horario de atención/);
+  assert.ok(!calls.some((c) => c.url.includes("/agenda/cita")));
+});
+
+test("salaExcluida: ignora la agenda antigua Sala CRISTINA QUIROZ", () => {
+  assert.equal(salaExcluida("Sala CRISTINA QUIROZ"), true);
+  assert.equal(salaExcluida("  sala cristina quiróz "), true);
+  assert.equal(salaExcluida("BOX CRISTINA"), false);
+  assert.equal(salaExcluida(undefined), false);
+});
+
+test("disponibilidad: solo ofrece horas del Box, no de la Sala CRISTINA QUIROZ", async () => {
+  install((c) => {
+    if (c.url.includes("/disponibilidad/")) {
+      return json(200, [
+        { fecha: FUT, inicio: "13:00", fin: "13:30", id_profesional: 9, id_sala: 7, nombre_sala: "Sala CRISTINA QUIROZ" },
+        { fecha: FUT, inicio: "15:00", fin: "15:30", id_profesional: 9, id_sala: 7, nombre_sala: "Sala CRISTINA QUIROZ" },
+        { fecha: FUT, inicio: "15:00", fin: "15:30", id_profesional: 9, id_sala: 2, nombre_sala: "BOX CRISTINA" },
+      ]);
+    }
+    return undefined;
+  });
+  const r = await dentalsoftCheckAvailabilityTool.run({ fecha_desde: FUT, cantidad: 5 }, ctx);
+  assert.equal(r.ok, true, r.error);
+  const out = (r.output as { horas_libres: { inicio: string; id_sala: number }[] }).horas_libres;
+  assert.deepEqual(out.map((h) => [h.inicio.slice(0, 5), h.id_sala]), [["15:00", 2]]);
+});
+
+test("agendar en la Sala CRISTINA QUIROZ no llama a la API de citas", async () => {
+  const calls = install((c) => {
+    if (c.url.includes("/sala/listado")) {
+      return json(200, [{ id: 2, nombre: "Sala CRISTINA QUIROZ" }, { id: 3, nombre: "BOX CRISTINA" }]);
+    }
+    return undefined;
+  });
+  const r = await dentalsoftBookTool.run({ ...BOOK, id_sala: 2 }, ctx);
+  assert.equal(r.ok, false);
+  assert.match(r.error ?? "", /no se usa/);
   assert.ok(!calls.some((c) => c.url.includes("/agenda/cita")));
 });

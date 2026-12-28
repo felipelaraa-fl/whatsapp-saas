@@ -14,6 +14,8 @@
  *   DENTALSOFT_ID_SUCURSAL  (si se omite, se usa la única sucursal activa)
  *   DENTALSOFT_TIPO_ATENCION (id de GET /atencion/listado para las citas)
  *   DENTALSOFT_TIMEZONE     (por defecto America/Santiago)
+ *   DENTALSOFT_SALAS_EXCLUIDAS (nombres separados por coma que Betty no usa;
+ *                            por defecto "Sala CRISTINA QUIROZ", agenda antigua de Dentalink)
  */
 
 export interface DentalsoftEnv {
@@ -369,6 +371,38 @@ export const ULTIMA_HORA = "17:00";
  * el último bloque de 30 min antes del cierre de las 18:00.
  */
 export const ULTIMA_HORA_PEDIDA = "17:30";
+
+function normSala(name: string): string {
+  return name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+}
+
+/**
+ * true si la sala no debe usarse para agendar. "Sala CRISTINA QUIROZ" es la
+ * agenda antigua de Dentalink (horario corrido 10:00–19:00 en bloques de 5 min):
+ * solo se agenda en el Box, así que Betty no ofrece horas de esa sala.
+ */
+export function salaExcluida(nombreSala: string | null | undefined): boolean {
+  if (!nombreSala) return false;
+  const lista = (process.env.DENTALSOFT_SALAS_EXCLUIDAS ?? "Sala CRISTINA QUIROZ")
+    .split(",")
+    .map(normSala)
+    .filter(Boolean);
+  return lista.includes(normSala(nombreSala));
+}
+
+/**
+ * Nombre de una sala según GET /sala/listado, o null si no se puede saber
+ * (error de la API o formato inesperado): en ese caso no se bloquea nada.
+ */
+export async function nombreDeSala(env: DentalsoftEnv, idSala: number): Promise<string | null> {
+  try {
+    const list = await dsRequest<{ id?: number; nombre?: string }[]>(env, "GET", "/sala/listado");
+    const sala = Array.isArray(list) ? list.find((x) => Number(x?.id) === idSala) : undefined;
+    return typeof sala?.nombre === "string" ? sala.nombre : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Horario de atención: 10:00–13:30 y 15:00–18:00 (almuerzo 13:30–15:00). */
 export const APERTURA = "10:00";
