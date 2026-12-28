@@ -133,6 +133,10 @@ export async function notifyHandoffPending(
   const { workspaceId, conversationId, trigger } = params;
 
   try {
+    // La herramienta transferir_al_equipo la usa Betty: su propia respuesta ya
+    // le avisa al paciente, un segundo mensaje automático sería doble.
+    if (trigger === "agent_tool") return;
+
     const config = await getHandoffAckConfig(workspaceId);
 
     if (!config.enabled) return;
