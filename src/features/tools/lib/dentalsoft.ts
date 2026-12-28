@@ -370,6 +370,28 @@ export const ULTIMA_HORA = "17:00";
  */
 export const ULTIMA_HORA_PEDIDA = "17:30";
 
+/** Horario de atención: 10:00–13:30 y 15:00–18:00 (almuerzo 13:30–15:00). */
+export const APERTURA = "10:00";
+export const INICIO_ALMUERZO = "13:30";
+export const FIN_ALMUERZO = "15:00";
+
+function aMin(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map(Number);
+  return h * 60 + m;
+}
+
+/**
+ * true si una atención que empieza en `inicio` (HH:MM) y dura `minutos` cae
+ * antes de abrir o toca el almuerzo. La agenda de Dentalsoft puede mostrar
+ * libre el almuerzo, así que el código no debe fiarse de ella.
+ */
+export function fueraDeHorarioAtencion(inicio: string, minutos = 30): boolean {
+  const ini = aMin(inicio);
+  const fin = ini + minutos;
+  if (ini < aMin(APERTURA)) return true;
+  return ini < aMin(FIN_ALMUERZO) && fin > aMin(INICIO_ALMUERZO);
+}
+
 /** Minutos de anticipación mínima para ofrecer una hora de hoy (regla de la clínica). */
 export const MARGEN_HOY_MIN = 90;
 

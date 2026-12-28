@@ -15,6 +15,7 @@ import {
   parseRut,
   todayIn,
   ULTIMA_HORA_PEDIDA,
+  fueraDeHorarioAtencion,
   type DentalsoftEnv,
 } from "../lib/dentalsoft";
 import { citaActiva, type DsCitaDia } from "@/features/reminders/lib/reminder-helpers";
@@ -91,6 +92,15 @@ async function run(args: Args, ctx: ToolContext): Promise<ToolResult> {
       ok: false,
       output: null,
       error: `La última hora que se agenda es a las ${ULTIMA_HORA_PEDIDA} (la clínica cierra a las 18:00). Ofrece la hora libre más cercana.`,
+    };
+  }
+  // Almuerzo (13:30–15:00) o antes de las 10:00: la agenda puede mostrarlo libre.
+  if (fueraDeHorarioAtencion(args.inicio, args.duracion_minutos ?? 30)) {
+    return {
+      ok: false,
+      output: null,
+      error:
+        "Esa hora cae fuera del horario de atención (10:00–13:30 y 15:00–18:00; almuerzo 13:30–15:00). Consulta disponibilidad de nuevo y ofrece otra hora.",
     };
   }
   // Sin RUT: reagendar la cita del recordatorio de este chat.
